@@ -1,0 +1,30 @@
+# build outputs
+bin/
+obj/
+artifacts/
+build.log
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+
+# records / payloads produced locally by the link
+gh_sync_selection.json
+gh_sync_payload.json
+gh_sync_align.json
+
+# local SketchUp / Rhino helpers
+*.skp
+*.skpbak
+*.3dm
+*.3dmbak
+
+# IDE / OS
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

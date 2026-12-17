@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net7.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>GhSuLink</RootNamespace>
+    <AssemblyName>GhSuLink</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <TargetExt>.rhp</TargetExt>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <BaseOutputPath>artifacts\</BaseOutputPath>
+    <RhinoInstallDir>C:\Program Files\Rhino 8</RhinoInstallDir>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="RhinoCommon">
+      <HintPath>$(RhinoInstallDir)\System\RhinoCommon.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Grasshopper">
+      <HintPath>$(RhinoInstallDir)\Plug-ins\Grasshopper\Grasshopper.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- The Python workers stay single-source in ..\bridge (shared with the
+       command-line workflow); embedding them keeps the shipped .rhp
+       self-contained, so the link survives this folder being moved. -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\bridge\su_to_gh.py" LogicalName="GhSuLink.su_to_gh.py" />
+    <EmbeddedResource Include="..\bridge\gh_su_live.py" LogicalName="GhSuLink.gh_su_live.py" />
+    <EmbeddedResource Include="..\bridge\gh_push_selected.py" LogicalName="GhSuLink.gh_push_selected.py" />
+  </ItemGroup>
+
+</Project>
