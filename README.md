@@ -12,6 +12,7 @@ Rhino / Grasshopper 与 SketchUp 之间的**双向实时几何同步**。
 | 方向 | 效果 |
 |---|---|
 | **GH → SU** | Grasshopper 的参数化几何直接出现在 SketchUp 里（可只推画布选中的电池） |
+| **Rhino → SU** | Rhino 文档里选中的 Brep / 网格 / 曲线 / 点 / 块直接出现在 SketchUp 的 `RH_Selection` 组 |
 | **SU → Rhino** | SketchUp 里选中的物体、组、组件、网格、甚至只有线，0.3 秒后出现在 Rhino 的 `SU_Selection` 图层 |
 
 > 环境：Windows / Rhino 8 / SketchUp 2026 / .NET SDK 8（编译目标 `net7.0-windows`）
@@ -41,10 +42,11 @@ Rhino / Grasshopper 与 SketchUp 之间的**双向实时几何同步**。
 │   ├── gh_sync_su/         main / server / selection_push
 │   ├── install.bat
 │   └── README.md
-├── bridge/                 Python 桥接脚本（前三个已被插件内嵌，这里为源码/备用）
+├── bridge/                 Python 桥接脚本（四个已被插件内嵌，这里为源码/备用）
 │   ├── su_to_gh.py         SU → Rhino 监听与图层重建
 │   ├── gh_su_live.py       GH → SU 全量桥接（慎用）
 │   ├── gh_push_selected.py GH → SU 只推选中电池
+│   ├── rhino_to_su.py      Rhino → SU 推送选中的 Rhino 物体
 │   ├── align_su.py         坐标校准
 │   └── README.md
 └── ai-skill/               给 WorkBuddy AI 用的完整技能包
@@ -93,13 +95,14 @@ python install.py --check        # 只检查，不动文件
 
 ---
 
-## 日常就三条
+## 日常就四条
 
 | 想做的事 | 操作 |
 |---|---|
 | 建连接 | 开 Rhino + 开 SketchUp，不用管 |
 | SU 选中 → Rhino | SU 里选物体，等 0.3 秒，看 Rhino 的 `SU_Selection` 图层 |
 | GH 选中 → SU | GH 画布选中电池 → Rhino 命令行 `SuLinkPush` |
+| Rhino 选中 → SU | Rhino 里选物体 → Rhino 命令行 `SuLinkRhino`（或 `SuLinkRhinoLive` 跟随选区自动推） |
 
 **换项目先校一次坐标**（`SuLinkAlign` 看诊断），否则几何会落在几百米外的空地上。
 详见 [`docs/manual.md`](docs/manual.md) 第 4 节。
@@ -108,9 +111,11 @@ python install.py --check        # 只检查，不动文件
 
 | 命令 | 作用 |
 |---|---|
-| `SuLinkStatus` | 两个方向的实时状态 + 坐标校准摘要 |
+| `SuLinkStatus` | 三个方向的实时状态 + 坐标校准摘要 |
 | `SuLinkPush` | 把 GH 画布上选中的电池推去 SketchUp |
 | `SuLinkLive` | 开关「每次 GH 求解自动推全量」，**默认关闭** |
+| `SuLinkRhino` | 把 Rhino 里选中的物体一次性推去 SketchUp |
+| `SuLinkRhinoLive` | 开关「Rhino 选区变化时自动推送」，默认关 |
 | `SuLinkAlign` | 坐标诊断（`doctor()`），判断偏移是否过期 |
 | `SuLinkOn` / `SuLinkOff` | 手动起停 SU → Rhino 监听 |
 
@@ -123,7 +128,7 @@ python install.py --check        # 只检查，不动文件
 `rhino-plugin/` 是可编译工程（`net7.0-windows`），依赖本机 Rhino 8 的
 `RhinoCommon.dll` 与 `Grasshopper.dll`（csproj 里的 `RhinoInstallDir`，装在别处就改它）。
 
-插件把 `bridge/` 下的三个 `.py` 内嵌为资源：
+插件把 `bridge/` 下的四个 `.py` 内嵌为资源：
 
 ```bash
 cd rhino-plugin
@@ -144,6 +149,9 @@ SU 选区变化 → selection_push.rb 写 ~/gh_sync_selection.json
 
 GH 选中电池 → gh_push_selected.py / gh_su_live.py 写 ~/gh_sync_payload.json
             → SU 文件监听器读文件 → 按电池名建 GH_<电池名> 组
+
+Rhino 选中物体 → rhino_to_su.py 写 ~/gh_sync_payload.json（root=RH_Selection）
+              → SU 文件监听器读文件 → 建 RH_Selection 组（不动 GH_* 组）
 ```
 
 细节见 [`docs/development-log.md`](docs/development-log.md)。

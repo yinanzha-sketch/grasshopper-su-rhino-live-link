@@ -3,6 +3,7 @@
 Rhino / Grasshopper 与 SketchUp 双向实时同步，不落盘、不走 .skp 导入导出。
 
 - **GH → SU**：Grasshopper 的参数化几何直接出现在 SketchUp 里
+- **Rhino → SU**：Rhino 文档里选中的物体直接出现在 SketchUp 的 `RH_Selection` 组
 - **SU → GH**：SketchUp 里选中的物体 0.3 秒后出现在 Rhino 的 `SU_Selection` 图层
 
 两边都是插件，开机即用，不需要每次开会话重新挂。
@@ -19,11 +20,12 @@ Rhino / Grasshopper 与 SketchUp 双向实时同步，不落盘、不走 .skp �
 | 看有没有连上 | Rhino 命令行 `SuLinkStatus` |
 | SU 选中 → Rhino | SU 里选物体，等 0.3 秒，看 Rhino `SU_Selection` 图层 |
 | GH 选中 → SU | GH 画布选中电池 → Rhino 命令行 `SuLinkPush` |
+| Rhino 选中 → SU | Rhino 里选物体 → 命令行 `SuLinkRhino`（或 `SuLinkRhinoLive` 自动跟随） |
 | 换项目 | 先做一次坐标校准（第 4 节） |
 
 ---
 
-## 1. 两个方向各怎么走
+## 1. 三个方向各怎么走
 
 ### 1.1 SketchUp → Rhino（自动，无需操作）
 
@@ -57,6 +59,27 @@ Rhino 命令行 SuLinkLive     # 开/关
 > 把 Rhino 单核吃满。**默认关闭**，只有轻量定义才建议开。
 > 开启时不会写首帧，等下一次 GH 求解才写。
 
+### 1.3 Rhino 文档对象 → SketchUp（两种方式）
+
+不经过 Grasshopper，直接把 Rhino 当前文档里选中的东西导到 SU：
+
+**一次性推选中物体** —— 日常用这个
+```
+Rhino 里选中 Brep / 曲面 / 拉伸 / 网格 / 曲线 / 点 / 块 → 命令行 SuLinkRhino
+```
+- 结果写进 SU 里独立的 `RH_Selection` 组，**不会覆盖** `GH_*` 组，反之亦然
+- 材质按 Rhino 物体材质 → 物体颜色 → 图层颜色 取色，作为 `GHSyncMat_*` 材质进 SU
+- 块（Block）会被展开，嵌套块逐层套变换
+- 支持 `.3dm` 任何单位，导出时统一换算成 mm
+- 没有选中物体时直接提示并保持 SU 里的旧几何不变
+
+**跟随选区自动推**
+```
+Rhino 命令行 SuLinkRhinoLive     # 开/关
+```
+开启后每 0.5 秒检查一次 Rhino 选区；选区或物体包围盒变化就自动重推。
+适合边选边在 SU 里看；处理大模型时建议还是用 `SuLinkRhino` 按需推。
+
 ---
 
 ## 2. 命令速查
@@ -65,9 +88,11 @@ Rhino 命令行：
 
 | 命令 | 作用 |
 |---|---|
-| `SuLinkStatus` | 两个方向的实时状态 + 坐标校准摘要 |
+| `SuLinkStatus` | 三个方向的实时状态 + 坐标校准摘要 |
 | `SuLinkPush` | 把 GH 里选中的电池推去 SU |
 | `SuLinkLive` | 开关「每次求解自动推全量」，默认关 |
+| `SuLinkRhino` | 把 Rhino 里选中的物体推去 SU，一次性 |
+| `SuLinkRhinoLive` | 开关「Rhino 选区变化时自动推」，默认关 |
 | `SuLinkAlign` | 跑坐标诊断，判断偏移是否过期 |
 | `SuLinkOn` | 手动启动 SU→Rhino 监听（自动启动失败时的补救） |
 | `SuLinkOff` | 停止 SU→Rhino 监听 |
@@ -109,7 +134,7 @@ GHSyncSUAuto.status
 | 文件 | 方向 | 说明 |
 |---|---|---|
 | `~/gh_sync_selection.json` | SU → Rhino | SU 导出的选区几何 |
-| `~/gh_sync_payload.json` | GH → SU | GH 导出的预览几何 |
+| `~/gh_sync_payload.json` | GH / Rhino → SU | GH 预览几何或 Rhino 选区几何 |
 | `~/gh_sync_align.json` | 全局 | 坐标校准，**只有一份**，跨项目共用 |
 
 ---

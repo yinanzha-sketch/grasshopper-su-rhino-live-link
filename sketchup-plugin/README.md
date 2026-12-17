@@ -7,7 +7,7 @@
 | `gh_sync_su.rb` | 扩展注册入口 |
 | `zz_gh_sync_autostart.rb` | 静默自启：同时拉起文件 watcher（GH→SU）和选区 watcher（SU→GH） |
 | `gh_sync_su/main.rb` | 菜单入口（Extensions → GH Sync） |
-| `gh_sync_su/server.rb` | GH → SU 导入器：读 payload、建组、材质映射、拆面修面 |
+| `gh_sync_su/server.rb` | GH / Rhino → SU 导入器：读 payload、按 `root` 建组、材质映射、拆面修面 |
 | `gh_sync_su/selection_push.rb` | SU → Rhino 导出器：轮询选区、递归展开组/组件、写 json |
 | `install.bat` | 一键拷到 `%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\` |
 
@@ -28,7 +28,7 @@ GHSyncSUAuto.status
 
 | 菜单项 | 作用 |
 |---|---|
-| Start / Stop File Watch | 起停 GH → SU 文件监听 |
+| Start / Stop File Watch | 起停 GH / Rhino → SU 文件监听 |
 | Import Now | 立刻导入一次 |
 | Push Selection to GH | 立刻把当前选区推去 Rhino |
 | Watch Selection → GH | 开关选区自动推送 |

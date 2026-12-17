@@ -25,6 +25,8 @@ public class SuLinkStatusCommand : Command
         RhinoApp.WriteLine("  SuLinkOn/Off  start or stop SketchUp -> Rhino");
         RhinoApp.WriteLine("  SuLinkPush    push the selected GH components to SketchUp");
         RhinoApp.WriteLine("  SuLinkLive    toggle auto push on every GH solve");
+        RhinoApp.WriteLine("  SuLinkRhino   push the selected Rhino objects to SketchUp");
+        RhinoApp.WriteLine("  SuLinkRhinoLive  toggle auto push on Rhino selection change");
         RhinoApp.WriteLine("  SuLinkAlign   check the SU/Rhino coordinate calibration");
         return Cmd.Emit(LinkRuntime.StatusCode());
     }
@@ -71,4 +73,23 @@ public class SuLinkAlignCommand : Command
 
     protected override Result RunCommand(RhinoDoc doc, RunMode mode)
         => Cmd.Emit(LinkRuntime.AlignCode());
+}
+
+public class SuLinkRhinoCommand : Command
+{
+    public override string EnglishName => "SuLinkRhino";
+
+    protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+    {
+        RhinoApp.WriteLine("GhSuLink: pushing the selected Rhino objects...");
+        return Cmd.Emit(LinkRuntime.RhinoCode());
+    }
+}
+
+public class SuLinkRhinoLiveCommand : Command
+{
+    public override string EnglishName => "SuLinkRhinoLive";
+
+    protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        => Cmd.Emit(LinkRuntime.RhinoLiveCode());
 }

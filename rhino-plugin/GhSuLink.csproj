@@ -33,6 +33,7 @@
     <EmbeddedResource Include="..\bridge\su_to_gh.py" LogicalName="GhSuLink.su_to_gh.py" />
     <EmbeddedResource Include="..\bridge\gh_su_live.py" LogicalName="GhSuLink.gh_su_live.py" />
     <EmbeddedResource Include="..\bridge\gh_push_selected.py" LogicalName="GhSuLink.gh_push_selected.py" />
+    <EmbeddedResource Include="..\bridge\rhino_to_su.py" LogicalName="GhSuLink.rhino_to_su.py" />
   </ItemGroup>
 
 </Project>

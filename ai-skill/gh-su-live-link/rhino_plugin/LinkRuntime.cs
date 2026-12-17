@@ -22,6 +22,7 @@ internal static class LinkRuntime
         "su_to_gh.py",
         "gh_su_live.py",
         "gh_push_selected.py",
+        "rhino_to_su.py",
     };
 
     static System.Windows.Forms.Timer _starter;
@@ -247,7 +248,46 @@ if slot is None or not slot.get('ns'):
     print('GH->SU : live off     (SuLinkLive toggles, SuLinkPush is one shot)')
 else:
     print('GH->SU : ' + str(slot['ns']['summary']()))
+
+slot = System.AppDomain.CurrentDomain.GetData('rhino_to_su')
+if slot is None or not slot.get('ns'):
+    print('RH->SU : idle         (SuLinkRhino pushes selected Rhino objects)')
+else:
+    print('RH->SU : ' + str(slot['ns']['summary']()))
+slot = System.AppDomain.CurrentDomain.GetData('rhino_to_su_live')
+if slot is not None and slot.get('ns'):
+    print('         ' + str(slot['ns']['live_summary']()))
+else:
+    print('         live off (SuLinkRhinoLive toggles)')
 print('scripts: __DIR__')
+";
+        return code.Replace("__DIR__", PyDir);
+    }
+
+    public static string RhinoCode()
+    {
+        const string code = @"
+import codecs
+path = '__DIR__/rhino_to_su.py'
+ns = {'__name__': 'ghsulink_rhino_to_su', '__file__': path}
+exec compile(codecs.open(path, 'r', 'utf-8').read(), path, 'exec') in ns
+";
+        return code.Replace("__DIR__", PyDir);
+    }
+
+    public static string RhinoLiveCode()
+    {
+        const string code = @"
+import codecs, System
+slot = System.AppDomain.CurrentDomain.GetData('rhino_to_su_live')
+if slot is not None and slot.get('ns'):
+    print('RH->SU ' + str(slot['ns']['unregister_live']()))
+else:
+    path = '__DIR__/rhino_to_su.py'
+    ns = {'__name__': 'ghsulink_rhino_live', '__file__': path,
+          'RHINO_TO_SU_AUTORUN': False}
+    exec compile(codecs.open(path, 'r', 'utf-8').read(), path, 'exec') in ns
+    print('RH->SU ' + str(ns['register_live']()))
 ";
         return code.Replace("__DIR__", PyDir);
     }

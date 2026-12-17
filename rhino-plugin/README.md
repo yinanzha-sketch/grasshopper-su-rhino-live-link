@@ -1,6 +1,6 @@
 # Rhino 侧插件 GhSuLink
 
-Rhino 8 插件（`.rhp`）。启动时自动把 SketchUp → Rhino 的监听挂上，并提供六个命令。
+Rhino 8 插件（`.rhp`）。启动时自动把 SketchUp → Rhino 的监听挂上，并提供八个命令。
 Python 逻辑内嵌在 `.rhp` 里，加载时解包到 `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\`，
 所以插件不依赖本项目目录是否存在。
 
@@ -13,7 +13,7 @@ Python 逻辑内嵌在 `.rhp` 里，加载时解包到 `%APPDATA%\McNeel\Rhinoce
 | `uninstall.bat` | 从插件目录删除（解包的 python 脚本保留） |
 | `Plugin.cs` | `PlugIn` 子类，`LoadTime = AtStartup` |
 | `LinkRuntime.cs` | 解包内嵌脚本、定时器、Python 调用、日志 |
-| `Commands.cs` | 六个命令的定义 |
+| `Commands.cs` | 八个命令的定义 |
 | `GhSuLink.csproj` | 编译配置（`net7.0-windows`，`TargetExt=.rhp`） |
 | `global.json` | 锁定 .NET SDK 8.0.204 |
 
@@ -27,16 +27,18 @@ dotnet build GhSuLink.csproj -c Release
 依赖本机 `C:\Program Files\Rhino 8` 里的 `RhinoCommon.dll` 和 `Grasshopper.dll`（csproj 里的
 `RhinoInstallDir`）。Rhino 装在别处就改这一项。
 
-> csproj 通过 `..\bridge\*.py` 把三个脚本内嵌成 `EmbeddedResource`。
+> csproj 通过 `..\bridge\*.py` 把四个脚本内嵌成 `EmbeddedResource`。
 > **改了那些 py 必须重新 build**，否则插件里跑的还是旧版本。
 
 ## 命令
 
 | 命令 | 作用 |
 |---|---|
-| `SuLinkStatus` | 两个方向的实时状态 + 坐标校准摘要 |
+| `SuLinkStatus` | 三个方向的实时状态 + 坐标校准摘要 |
 | `SuLinkPush` | 把 GH 画布上选中的电池推去 SketchUp |
 | `SuLinkLive` | 开关「每次 GH 求解自动推全量」，默认关 |
+| `SuLinkRhino` | 把 Rhino 里选中的物体推去 SketchUp，一次性 |
+| `SuLinkRhinoLive` | 开关「Rhino 选区变化时自动推」，默认关 |
 | `SuLinkAlign` | 坐标诊断（`doctor()`），判断偏移是否过期 |
 | `SuLinkOn` / `SuLinkOff` | 手动起停 SU → Rhino 监听 |
 

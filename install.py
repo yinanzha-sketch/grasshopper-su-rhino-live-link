@@ -27,7 +27,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_SRC = os.path.join(HERE, 'sketchup-plugin')
 PY_SRC = os.path.join(HERE, 'bridge')
-PY_FILES = ['su_to_gh.py', 'align_su.py', 'gh_su_live.py', 'gh_push_selected.py']
+PY_FILES = ['su_to_gh.py', 'align_su.py', 'gh_su_live.py', 'gh_push_selected.py',
+            'rhino_to_su.py']
 
 
 def stamp():
@@ -133,7 +134,7 @@ def check():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--target', help='folder for su_to_gh.py / align_su.py / gh_su_live.py')
+    ap.add_argument('--target', help='folder for the Python bridge scripts')
     ap.add_argument('--su-plugins', help='override the detected SketchUp Plugins folder')
     ap.add_argument('--check', action='store_true', help='report installation state only')
     args = ap.parse_args()

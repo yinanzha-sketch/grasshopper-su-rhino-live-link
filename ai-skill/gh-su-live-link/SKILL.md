@@ -159,7 +159,7 @@ install.bat                                 # 拷到 %APPDATA%\McNeel\Rhinoceros
 
 | 时机 | 行为 |
 |---|---|
-| Rhino 启动（`LoadTime = AtStartup`）| 把内嵌的三个 py 解包到 `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\` |
+| Rhino 启动（`LoadTime = AtStartup`）| 把内嵌的四个 py 解包到 `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\` |
 | 启动后约 1.5s | 自动执行 `su_to_gh.py` → SU→RH 监听常驻（IronPython 没起来会自动重试 12 次）|
 | 之后 | 什么都不做，等 SU 推选区过来；命令随时可查/可停 |
 
@@ -167,11 +167,18 @@ install.bat                                 # 拷到 %APPDATA%\McNeel\Rhinoceros
 
 | 命令 | 作用 |
 |---|---|
-| `SuLinkStatus` | 两个方向的实时状态 + 坐标校准摘要 |
+| `SuLinkStatus` | 三个方向的实时状态 + 坐标校准摘要 |
 | `SuLinkOn` / `SuLinkOff` | 手动起停 SU→Rhino 监听 |
 | `SuLinkPush` | 把 GH 画布上选中的电池推去 SU（等价于 `gh_push_selected.py`）|
 | `SuLinkLive` | 开关「每次 GH 求解自动推全量」，默认关 |
+| `SuLinkRhino` | 把 Rhino 里选中的物体推去 SU（一次性，写 `RH_Selection` 组）|
+| `SuLinkRhinoLive` | 开关「Rhino 选区变化时自动推」，默认关 |
 | `SuLinkAlign` | 跑 `doctor()`，判断偏移是否过期 |
+
+**Rhino → SU**（新增）：不经过 Grasshopper，直接把 Rhino 当前选中的
+Brep / 曲面 / 拉伸 / 网格 / 曲线 / 点 / 块展开后写成同一份 payload，
+`root` 固定为 `RH_Selection`，所以不会覆盖 `GH_*` 组。等价手动入口：
+`_-RunPythonScript "<项目>\rhino_to_su.py"`。材质按 物体材质 → 物体颜色 → 图层颜色 取色。
 
 **默认不自动开 `SuLinkLive`**：整份定义推一次是几千个网格，430 电池的定义要跑几分钟，
 每次求解都推会把 Rhino 一起拖住。日常用 `SuLinkPush`（只推选中）就够。
@@ -190,6 +197,7 @@ install.bat                                 # 拷到 %APPDATA%\McNeel\Rhinoceros
 | 方向 | 入口 | 产物 |
 |---|---|---|
 | GH → SU | `gh_su_live.py`（整份）/ `gh_push_selected.py`（只推选中）| SU 里 `GH_<定义名>` / `GH_<电池名>` 组 |
+| Rhino → SU | `SuLinkRhino` / `SuLinkRhinoLive` / `rhino_to_su.py` | SU 里 `RH_Selection` 组 |
 | 材质 | `server.rb` 的映射表 / payload `material` | SU 原生材质（贴图、透明） |
 | SU → Rhino | `selection_push.rb` + `su_to_gh.py` | Rhino 图层 `SU_Selection`（Mesh + PolylineCurve）|
 | 坐标校准 | `su_to_gh.py` 的对齐层 + `align_su.py` | `~/gh_sync_align.json` |
@@ -666,10 +674,11 @@ Rhino 忠实还原，不用修。
 | `scripts/align_su.py` | 一键对齐入口 |
 | `scripts/gh_su_live.py` | GH → SU 通用桥接 |
 | `scripts/gh_push_selected.py` | 只推 GH 里选中的电池（一次性，不注册监听）|
+| `scripts/rhino_to_su.py` | Rhino → SU：推选中的 Rhino 文档物体（一次性 / live）|
 | `rhino_plugin/` | Rhino 插件 `GhSuLink.rhp` 源码 + `install.bat` / `uninstall.bat` |
 | `~/gh_sync_selection.json` | SU → Rhino 的唯一交接面 |
 | `~/gh_sync_align.json` | 坐标校准（每个项目一份，全局生效）|
-| `~/gh_sync_payload.json` | GH → SU 的交接面 |
+| `~/gh_sync_payload.json` | GH / Rhino → SU 的交接面 |
 
 `scripts/su_plugin/` 的落位（install.py 自动完成）：
 
