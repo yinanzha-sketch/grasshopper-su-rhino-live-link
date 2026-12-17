@@ -1,17 +1,26 @@
 @echo off
-setlocal
-rem 把 SketchUp 侧插件拷进用户 Plugins 目录。
-rem 装完重启 SketchUp，菜单 Extensions > GH Sync 应出现。
+setlocal enabledelayedexpansion
+rem Install the SketchUp-side plugin into the user Plugins folder.
+rem Picks the newest installed SketchUp version (2025 / 2026 / ...).
+rem Restart SketchUp afterwards; Extensions > GH Sync should appear.
 
-set "DEST=%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins"
+set "DEST="
+for /f "delims=" %%D in ('dir /b /ad /o-n "%APPDATA%\SketchUp\SketchUp *" 2^>nul') do (
+  if not defined DEST if exist "%APPDATA%\SketchUp\%%D\SketchUp\Plugins" (
+    set "DEST=%APPDATA%\SketchUp\%%D\SketchUp\Plugins"
+  )
+)
 
-if not exist "%DEST%" (
-  echo ERROR: 找不到 SketchUp 插件目录:
-  echo   %DEST%
-  echo 如果装在别的版本下，改本文件里的 DEST。
+if not defined DEST (
+  echo ERROR: SketchUp Plugins folder not found.
+  echo   Looked for: %APPDATA%\SketchUp\SketchUp *\SketchUp\Plugins
+  echo   Start that SketchUp version once, then run this script again.
   pause
   exit /b 1
 )
+
+echo Installing SketchUp plugin to:
+echo   %DEST%
 
 copy /Y "%~dp0gh_sync_su.rb" "%DEST%\" >nul
 copy /Y "%~dp0zz_gh_sync_autostart.rb" "%DEST%\" >nul
@@ -20,10 +29,11 @@ if not exist "%DEST%\gh_sync_su" mkdir "%DEST%\gh_sync_su"
 copy /Y "%~dp0gh_sync_su\*.rb" "%DEST%\gh_sync_su\" >nul
 
 echo.
-echo 已安装到:
+echo Installed to:
 echo   %DEST%
 echo.
-echo 重启 SketchUp 后，Ruby 控制台执行 GHSyncSUAuto.status 验证:
+echo Restart SketchUp, then check in the Ruby console:
+echo   GHSyncSUAuto.status
 echo   {server: true, push: true, watch: {watching: true}, auto_started: true}
 echo.
 pause

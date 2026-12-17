@@ -1,17 +1,17 @@
 @echo off
 setlocal
-rem 把 GhSuLink.rhp 装进 Rhino 的用户插件目录。
-rem 先关掉 Rhino，再双击本文件。
+rem Install GhSuLink.rhp into the Rhino 8 user plug-ins folder and register it.
+rem Close Rhino first, then run this script.
 
 set "DEST=%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins"
 
-rem 优先用现成成品；没有就用刚编译出来的
+rem Prefer the prebuilt copy; fall back to the last build output.
 set "SRC=%~dp0dist"
 if not exist "%SRC%\GhSuLink.rhp" set "SRC=%~dp0artifacts\Release\net7.0-windows"
 
 if not exist "%SRC%\GhSuLink.rhp" (
-  echo ERROR: 找不到 GhSuLink.rhp
-  echo 先在本目录执行: dotnet build GhSuLink.csproj -c Release
+  echo ERROR: GhSuLink.rhp not found.
+  echo Build it first: dotnet build GhSuLink.csproj -c Release
   pause
   exit /b 1
 )
@@ -20,7 +20,7 @@ if not exist "%DEST%" mkdir "%DEST%"
 
 copy /Y "%SRC%\GhSuLink.rhp" "%DEST%\" >nul
 if errorlevel 1 (
-  echo ERROR: 复制失败，请彻底关闭 Rhino 8 后重试。
+  echo ERROR: copy failed. Close Rhino 8 completely and try again.
   pause
   exit /b 1
 )
@@ -29,11 +29,22 @@ copy /Y "%SRC%\GhSuLink.runtimeconfig.json" "%DEST%\" >nul 2>&1
 
 powershell -NoProfile -Command "Unblock-File -Path '%DEST%\GhSuLink.rhp' -ErrorAction SilentlyContinue" >nul 2>&1
 
+rem Rhino 8 does not auto-load an .rhp just because it sits in the Plug-ins
+rem folder: the user registry needs Name + FileName (GUID from Plugin.cs).
+set "PLUGIN_KEY=HKCU:\Software\McNeel\Rhinoceros\8.0\Plug-ins\9C4E1A2B-7D3F-4B58-8E61-A2C5F0D93B47"
+powershell -NoProfile -Command "New-Item -Path '%PLUGIN_KEY%' -Force | Out-Null; Set-ItemProperty -Path '%PLUGIN_KEY%' -Name 'Name' -Value 'GhSuLink'; Set-ItemProperty -Path '%PLUGIN_KEY%' -Name 'FileName' -Value '%DEST%\GhSuLink.rhp'"
+if errorlevel 1 (
+  echo.
+  echo WARN: could not write the registry entry; Rhino may not load the plugin.
+  echo       Run PluginManager in Rhino and Install this file manually:
+  echo       %DEST%\GhSuLink.rhp
+)
+
 echo.
-echo 已安装到:
+echo Installed to:
 echo   %DEST%\GhSuLink.rhp
 echo.
-echo 启动 Rhino 8 后，命令行输入 SuLinkStatus 检查。
+echo Start Rhino 8 and run the command SuLinkStatus to check.
 echo.
 pause
 endlocal

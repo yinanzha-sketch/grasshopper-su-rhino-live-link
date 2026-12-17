@@ -8,7 +8,7 @@ Rhino / Grasshopper 与 SketchUp 双向实时同步，不落盘、不走 .skp �
 
 两边都是插件，开机即用，不需要每次开会话重新挂。
 
-环境：Rhino 8.35 / SketchUp 2026 / Windows。
+环境：Rhino 8.35 / SketchUp 2025–2026 / Windows。
 
 ---
 
@@ -126,7 +126,7 @@ GHSyncSUAuto.status
 | Rhino 插件 | `%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\GhSuLink.rhp` |
 | 插件解包的 Python | `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\` |
 | 插件日志 | `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\ghsulink.log` |
-| SketchUp 插件 | `%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\gh_sync_su*` |
+| SketchUp 插件 | `%APPDATA%\SketchUp\SketchUp 2025（或 2026）\SketchUp\Plugins\gh_sync_su*` |
 | 源码 | 本仓库 `rhino-plugin/`、`sketchup-plugin/`、`bridge/`；AI 技能包在 `ai-skill/gh-su-live-link/` |
 
 ### 交接文件
@@ -244,3 +244,13 @@ cd rhino-plugin && dotnet build GhSuLink.csproj -c Release && install.bat
 - 插件 `dotnet build`：0 警告 0 错误；GUID 与内嵌脚本已在 .rhp 内核对
 - **插件加载尚未在实机验证**（编译时装机前 Rhino 卡在一次全量 dry-run 里），
   首测请以 `SuLinkStatus` 为准
+
+## 9. 2026-12-17 实测补记（Rhino 8 + SketchUp 2025）
+
+- 环境：Rhino 8（Commercial）/ SketchUp 2025（非 2026）/ 无 .NET SDK（用 dist 预编译 .rhp）
+- Rhino 侧：`install.bat` 必须写注册表 `HKCU\Software\McNeel\Rhinoceros\8.0\Plug-ins\{GUID}`
+  的 `Name` + `FileName`；只把 .rhp 拷进 Plug-ins 目录 Rhino 8 **不会**自动加载
+- 启动后 `ghsulink.log` 出现 `autostart: su_to_gh registered -> ... error=None` 即加载成功
+- SketchUp 2025：`GHSyncSUAuto.status` → `server: true, push: true, watch.watching: true, auto_started: true`
+- 端到端实跑：SU 建 1m 立方体并选中 → 0.5s 内 Rhino `SU_Selection` 图层出现 1 Mesh / 12 面；
+  Rhino 建 1m 立方体选中 `SuLinkRhino` → 66ms 写出 payload → SU 出现 `RH_Selection` 组（1 子组）
