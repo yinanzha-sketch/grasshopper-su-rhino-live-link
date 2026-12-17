@@ -9,7 +9,7 @@
 | `gh_sync_su/main.rb` | 菜单入口（Extensions → GH Sync） |
 | `gh_sync_su/server.rb` | GH / Rhino → SU 导入器：读 payload、按 `root` 建组、材质映射、拆面修面 |
 | `gh_sync_su/selection_push.rb` | SU → Rhino 导出器：轮询选区、递归展开组/组件、写 json |
-| `install.bat` | 一键拷到 `%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\` |
+| `install.bat` | 一键拷到本机最新版 SketchUp 的用户 Plugins 目录（自动识别 2025 / 2026） |
 
 ## 安装
 

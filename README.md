@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D4)
 ![Rhino 8](https://img.shields.io/badge/Rhino-8-1F6F5C)
-![SketchUp 2026](https://img.shields.io/badge/SketchUp-2026-005F9E)
+![SketchUp 2025+](https://img.shields.io/badge/SketchUp-2025%2B-005F9E)
 ![.NET 7](https://img.shields.io/badge/.NET-7.0-512BD4)
 
 Rhino / Grasshopper 与 SketchUp 之间的**双向实时几何同步**。
@@ -15,7 +15,7 @@ Rhino / Grasshopper 与 SketchUp 之间的**双向实时几何同步**。
 | **Rhino → SU** | Rhino 文档里选中的 Brep / 网格 / 曲线 / 点 / 块直接出现在 SketchUp 的 `RH_Selection` 组 |
 | **SU → Rhino** | SketchUp 里选中的物体、组、组件、网格、甚至只有线，0.3 秒后出现在 Rhino 的 `SU_Selection` 图层 |
 
-> 环境：Windows / Rhino 8 / SketchUp 2026 / .NET SDK 8（编译目标 `net7.0-windows`）
+> 环境：Windows / Rhino 8 / SketchUp 2025 或 2026（已实测 2025）/ .NET SDK 8（编译目标 `net7.0-windows`）
 
 ---
 
@@ -66,7 +66,10 @@ rhino-plugin\install.bat
 ```
 
 或手动把 `rhino-plugin\dist\` 里的三个文件拷到
-`%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\`。
+`%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\`，**再在 Rhino 里用 `PluginManager` install 一次该 `.rhp`**。
+Rhino 8 不会因为文件拷进了目录就自动加载——还需要注册表项
+`HKCU\Software\McNeel\Rhinoceros\8.0\Plug-ins\{9C4E1A2B-7D3F-4B58-8E61-A2C5F0D93B47}` 下的
+`Name` 和 `FileName` 两个值，`install.bat` 会自动写好。
 
 重启 Rhino 后命令行输入 `SuLinkStatus`，看到 `SU->GH : SU->Rhino layer=...` 即为成功。
 
@@ -77,7 +80,8 @@ sketchup-plugin\install.bat
 ```
 
 或手动把 `gh_sync_su.rb`、`zz_gh_sync_autostart.rb` 和 `gh_sync_su/` 整个文件夹
-拷到 `%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\`。
+拷到 `%APPDATA%\SketchUp\SketchUp <你的版本，如 2025 或 2026>\SketchUp\Plugins\`
+（`install.bat` 会自动挑本机最新的 SketchUp 版本目录）。
 
 重启 SketchUp 后菜单 **Extensions → GH Sync** 应出现；Ruby 控制台跑
 `GHSyncSUAuto.status` 应返回：
