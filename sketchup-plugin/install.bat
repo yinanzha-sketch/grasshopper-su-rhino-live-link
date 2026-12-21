@@ -27,6 +27,10 @@ copy /Y "%~dp0zz_gh_sync_autostart.rb" "%DEST%\" >nul
 
 if not exist "%DEST%\gh_sync_su" mkdir "%DEST%\gh_sync_su"
 copy /Y "%~dp0gh_sync_su\*.rb" "%DEST%\gh_sync_su\" >nul
+if exist "%~dp0gh_sync_su\icons" (
+  if not exist "%DEST%\gh_sync_su\icons" mkdir "%DEST%\gh_sync_su\icons"
+  copy /Y "%~dp0gh_sync_su\icons\*.svg" "%DEST%\gh_sync_su\icons\" >nul
+)
 
 echo.
 echo Installed to:

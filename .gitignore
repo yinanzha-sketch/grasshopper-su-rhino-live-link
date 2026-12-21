@@ -20,6 +20,10 @@ gh_sync_align.json
 *.3dm
 *.3dmbak
 
+# WorkBuddy session memory / local tooling state
+.workbuddy/
+*.miora
+
 # IDE / OS
 .vs/
 .idea/

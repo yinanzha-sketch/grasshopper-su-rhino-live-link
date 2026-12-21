@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net7.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>GhSuLink</RootNamespace>
@@ -16,14 +16,18 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Rhino 8.20+ runs on .NET 8; reference the netcore flavour of RhinoCommon. -->
     <Reference Include="RhinoCommon">
-      <HintPath>$(RhinoInstallDir)\System\RhinoCommon.dll</HintPath>
+      <HintPath>$(RhinoInstallDir)\System\netcore\RhinoCommon.dll</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="Grasshopper">
-      <HintPath>$(RhinoInstallDir)\Plug-ins\Grasshopper\Grasshopper.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
+  </ItemGroup>
+
+  <!-- tools/ holds the standalone toolbar/icon generator, not plugin code. -->
+  <ItemGroup>
+    <Compile Remove="tools\**" />
+    <EmbeddedResource Remove="tools\**" />
+    <None Remove="tools\**" />
   </ItemGroup>
 
   <!-- The Python workers stay single-source in ..\bridge (shared with the

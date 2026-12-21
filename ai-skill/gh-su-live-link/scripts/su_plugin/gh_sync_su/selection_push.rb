@@ -18,8 +18,8 @@ module GHSyncSU
     PATH_NAME = 'gh_sync_selection.json'
     LAYER_NAME = 'SU_Selection'
     POLL_INTERVAL = 0.35
-    MAX_FACES = 40_000
-    MAX_EDGES = 20_000
+    MAX_FACES = 1_000_000
+    MAX_EDGES = 200_000
     VERT_TOL = 0.1   # mm, vertex welding tolerance inside one material bucket
     ROOT_ATTR = 'gh_sync'.freeze
 
@@ -92,7 +92,7 @@ module GHSyncSU
       unless quiet
         s = payload[:stats]
         note = s[:truncated] ? "\n注意：超过 #{MAX_FACES} 面 / #{MAX_EDGES} 线上限，只推了前面的部分。" : ''
-        UI.messagebox("已推送 #{s[:objects]} 个对象 / #{s[:faces]} 面 / #{s[:curves]} 条线到 Rhino 图层 #{LAYER_NAME}。#{note}\n\n在 Grasshopper 里用 Geometry Pipeline 引用这个图层即可。")
+        UI.messagebox("已推送 #{s[:objects]} 个对象（#{s[:nodes]} 个组/组件节点：组 #{s[:groups].to_i}，组件 #{s[:components].to_i} 个实例 / #{s[:definitions].to_i} 个定义 → Rhino 块）\n#{s[:faces]} 面 / #{s[:curves]} 条线 → Rhino 图层 #{LAYER_NAME}。#{note}\n\n在 Grasshopper 里用 Geometry Pipeline 引用这个图层即可；组与组件在 Rhino 中还原为组和块。")
       end
       payload[:stats]
     rescue StandardError => e
@@ -109,6 +109,9 @@ module GHSyncSU
       skipped_sync = 0
       seen_names = {}
       loose_edges = []
+      # Colour/texture facts are looked up per face; resolve each material
+      # once per push instead (fresh push = fresh cache, so edits show up).
+      @mat_cache = {}
 
       selection.each do |entity|
         if gh_generated?(entity)
@@ -124,33 +127,9 @@ module GHSyncSU
           next
         end
 
-        kind = entity_kind(entity)
-        base = unique_name(entity_name(entity), seen_names)
-
-        local = {}
-        collect(entity, Geom::Transformation.new, nil, base, local, budget, true, edge_budget)
-        next if local.empty?
-
-        buckets = local.values
-        buckets.each do |b|
-          b[:curves] = chain_segments(b.delete(:segs) || [])
-        end
-        buckets.reject! { |b| b[:faces].empty? && b[:curves].empty? }
-        next if buckets.empty?
-
-        # One object per selected group / component, so the Rhino side gets
-        # named units instead of one anonymous soup of triangles. Only things
-        # carrying several materials split further.
-        buckets.each_with_index do |bucket, i|
-          objects << {
-            name: i.zero? ? base : "#{base}_#{i + 1}",
-            kind: kind,
-            vertices: bucket[:vertices],
-            faces: bucket[:faces],
-            curves: bucket[:curves],
-            color: bucket[:color]
-          }
-        end
+        node = build_node(entity, Geom::Transformation.new, nil,
+                          entity_name(entity), seen_names, budget, edge_budget, true)
+        objects << node if node
       end
 
       unless loose_edges.empty?
@@ -158,38 +137,26 @@ module GHSyncSU
         loose_edges.each do |edge|
           add_edge(edge, Geom::Transformation.new, nil, 'Edges', local, edge_budget)
         end
-        local.each_value { |b| b[:curves] = chain_segments(b.delete(:segs) || []) }
-        bucket = local.values.find { |b| !b[:curves].empty? }
-        if bucket
-          objects << {
-            name: unique_name('Edges', seen_names),
-            kind: 'edges',
-            vertices: [],
-            faces: [],
-            curves: bucket[:curves],
-            color: bucket[:color]
-          }
+        node = node_from_buckets(unique_name('Edges', seen_names), 'edges', local)
+        if node
+          # One synthetic id for the whole run: the next hand-picked edge
+          # selection replaces this wireframe instead of piling up copies.
+          node[:uid] = 'loose_edges'
+          objects << node
         end
       end
 
       return nil if objects.empty?
 
-      verts_total = objects.inject(0) { |sum, o| sum + o[:vertices].size }
-      faces_out = objects.inject(0) { |sum, o| sum + o[:faces].size }
-      curves_out = objects.inject(0) { |sum, o| sum + o[:curves].size }
+      totals = node_stats(objects)
+      hierarchy = hierarchy_stats(objects)
 
       # World-space bounds of the whole selection. The Rhino side uses the
       # centre of this box as the anchor when the user asks for auto-align,
-      # so it must be in millimetres like everything else.
-      all = objects.flat_map { |o| o[:vertices] + o[:curves].flat_map { |c| c[:points] } }
-      bbox = if all.empty?
-               nil
-             else
-               xs = all.map { |v| v[0] }
-               ys = all.map { |v| v[1] }
-               zs = all.map { |v| v[2] }
-               { min: [xs.min, ys.min, zs.min], max: [xs.max, ys.max, zs.max] }
-             end
+      # so it must be in millimetres like everything else.  Component nodes
+      # carry definition-local coordinates now, so their payload points are
+      # not world positions any more - ask SketchUp for the selection bounds.
+      bbox = selection_bbox(selection)
 
       {
         revision: (Time.now.to_f * 1000).to_i,
@@ -198,16 +165,78 @@ module GHSyncSU
         source: model.path.to_s,
         bbox: bbox,
         stats: {
-          objects: objects.size,
-          faces: faces_out,
-          curves: curves_out,
+          objects: totals[:objects],
+          nodes: totals[:nodes],
+          faces: totals[:faces],
+          curves: totals[:curves],
           edges: edge_budget[0],
-          vertices: verts_total,
+          vertices: totals[:vertices],
           skipped_gh: skipped_sync,
+          groups: hierarchy[:groups],
+          components: hierarchy[:components],
+          definitions: hierarchy[:definitions],
           truncated: budget[0] > MAX_FACES || edge_budget[0] > MAX_EDGES
         },
         objects: objects
       }
+    end
+
+    def node_stats(nodes)
+      stats = { objects: 0, nodes: 0, faces: 0, curves: 0, vertices: 0 }
+      stack = nodes.dup
+      until stack.empty?
+        node = stack.pop
+        stats[:nodes] += 1
+        (node[:parts] || []).each do |part|
+          stats[:objects] += 1
+          stats[:faces] += (part[:faces] || []).size
+          stats[:curves] += (part[:curves] || []).size
+          stats[:vertices] += (part[:vertices] || []).size
+        end
+        stack.concat(node[:children]) if node[:children]
+      end
+      stats
+    end
+
+    # Groups / components in the exported tree: how many of each, and how many
+    # distinct component definitions (Rhino block definitions) they need.
+    def hierarchy_stats(nodes)
+      stats = { groups: 0, components: 0, definitions: 0 }
+      defs = {}
+      stack = nodes.dup
+      until stack.empty?
+        node = stack.pop
+        case node[:kind]
+        when 'group' then stats[:groups] += 1
+        when 'component'
+          stats[:components] += 1
+          key = node[:definition_uid] || node[:definition]
+          defs[key] = true if key
+        end
+        stack.concat(node[:children]) if node[:children]
+      end
+      stats[:definitions] = defs.size
+      stats
+    end
+
+    # World-space bounds (mm) of the selection, taken from SketchUp itself.
+    def selection_bbox(selection)
+      lo = [nil, nil, nil]
+      hi = [nil, nil, nil]
+      selection.each do |entity|
+        b = entity.bounds
+        next unless b
+        [b.min, b.max].each do |p|
+          v = [p.x.to_mm, p.y.to_mm, p.z.to_mm]
+          3.times do |i|
+            lo[i] = v[i] if lo[i].nil? || v[i] < lo[i]
+            hi[i] = v[i] if hi[i].nil? || v[i] > hi[i]
+          end
+        end
+      end
+      lo[0].nil? ? nil : { min: lo, max: hi }
+    rescue StandardError
+      nil
     end
 
     # A group created by the forward bridge must never travel back, or the two
@@ -238,6 +267,62 @@ module GHSyncSU
       end
     rescue StandardError
       'object'
+    end
+
+    # Stable id of a SketchUp drawing element (group / component instance /
+    # face / edge), used by the Rhino side to recognise "this is the same
+    # thing pushed again": re-pushing replaces the old copy there, while an
+    # entity that was pushed in an earlier selection is left untouched.
+    def entity_uid(entity)
+      begin
+        return entity.persistent_id.to_i
+      rescue StandardError
+      end
+      begin
+        return entity.entityID.to_i
+      rescue StandardError
+      end
+      nil
+    end
+
+    def definition_name(definition)
+      return 'Component' unless definition
+      name = definition.name.to_s.strip
+      name.empty? ? 'Component' : name
+    rescue StandardError
+      'Component'
+    end
+
+    # Identity of a component definition shared by all of its instances.  The
+    # Rhino side keys block definitions on this, so several SketchUp instances
+    # of the same definition collapse into one Rhino block with many inserts.
+    def definition_uid(definition)
+      return nil unless definition
+      begin
+        pid = definition.persistent_id
+        return "pid:#{pid.to_i}" unless pid.nil?
+      rescue StandardError
+      end
+      "name:#{definition_name(definition)}"
+    end
+
+    # SketchUp placement -> column-major 16-number matrix in millimetres.
+    # Geom::Transformation#to_a is [xaxis(4), yaxis(4), zaxis(4), origin(4)];
+    # SketchUp keeps coordinates in inches internally, so only the origin
+    # needs the x25.4 conversion - the axes are direction vectors.
+    def transform_array(tr)
+      return nil unless tr
+      a = tr.to_a
+      return nil if a.nil? || a.size < 16
+      out = []
+      12.times { |i| out << a[i].to_f }
+      out << (a[12].to_f * 25.4)
+      out << (a[13].to_f * 25.4)
+      out << (a[14].to_f * 25.4)
+      out << 1.0
+      out
+    rescue StandardError
+      nil
     end
 
     # A group keeps its instance name; anonymous groups and components fall
@@ -276,56 +361,133 @@ module GHSyncSU
       name
     end
 
-    # Returns true when the face budget is exhausted, so the caller can stop.
+    # Walks one selected entity and returns its hierarchy node:
+    #   { name:, kind:, parts: [ { color:, vertices:, faces:, curves: } ],
+    #     children: [ node, ... ] }
     #
-    # +direct+ means the entity itself is in the selection. A directly selected
-    # edge is always exported, even when it borders a face; an edge found by
-    # walking into a selected group only travels when it is wireframe, because
-    # the faces of that group already carry their own borders.
-    def collect(entity, tr, mat, name, buckets, budget, direct = false, edge_budget = [0])
-      return true if budget[0] > MAX_FACES
+    # Every SketchUp group / component instance becomes one node, so the
+    # nesting survives the trip to Rhino instead of being flattened into the
+    # top-level group's mesh. Faces directly owned by a container stay merged
+    # (per material) into that container's own parts; nested groups and
+    # component instances become children with their own geometry.
+    def build_node(entity, tr, mat, base, seen, budget, edge_budget, direct)
+      return nil if budget[0] > MAX_FACES
 
       case entity
       when Sketchup::Face
+        name = unique_name(base, seen)
+        buckets = {}
         add_face(entity, tr, entity.material || mat, name, buckets)
         budget[0] += 1
-        return budget[0] > MAX_FACES
+        node = node_from_buckets(name, 'face', buckets)
+        node[:uid] = entity_uid(entity) if node
+        return node
+
       when Sketchup::Edge
-        # Sketchup::Edge has no #material - it inherits from its container.
         # A directly selected edge always travels (the user pointed at it);
         # inside a group only visible wireframe edges do, because the faces
         # already carry their own borders and hidden lines are not on screen.
-        if direct || (!entity.hidden? && entity.faces.empty?)
-          add_edge(entity, tr, mat, name, buckets, edge_budget) if edge_budget[0] <= MAX_EDGES
+        return nil unless direct || (!entity.hidden? && entity.faces.empty?)
+        return nil if edge_budget[0] > MAX_EDGES
+        name = unique_name(base, seen)
+        buckets = {}
+        add_edge(entity, tr, mat, name, buckets, edge_budget)
+        node = node_from_buckets(name, 'edge', buckets)
+        node[:uid] = entity_uid(entity) if node
+        return node
+
+      when Sketchup::Group, Sketchup::ComponentInstance
+        return nil if entity.hidden?
+
+        name = unique_name(base, seen)
+        component = entity.is_a?(Sketchup::ComponentInstance)
+        # Groups travel in world coordinates and become Rhino groups.
+        # Components travel in *definition-local* coordinates plus a placement
+        # matrix, so Rhino builds ONE block definition per SketchUp component
+        # definition and places instances of it.  Resetting the accumulator to
+        # identity for a component keeps everything inside it (faces, nested
+        # groups, nested components) expressed in that definition's own frame;
+        # the placement exported on the node maps it back to the parent frame.
+        inner = component ? Geom::Transformation.new : (tr * entity.transformation)
+        own_mat = entity.material || mat
+        own = {}
+        node = { name: name, kind: entity_kind(entity), uid: entity_uid(entity),
+                 parts: [], children: [] }
+        if component
+          definition = entity.definition
+          node[:definition] = definition_name(definition)
+          node[:definition_uid] = definition_uid(definition)
+          node[:transform] = transform_array(tr * entity.transformation)
         end
-      when Sketchup::Group
-        return false if entity.hidden?
-        inner = tr * entity.transformation
-        entity.entities.each do |child|
-          return true if collect(child, inner, entity.material || mat, name, buckets, budget, false, edge_budget)
+        children_seen = {}
+
+        list = entity.is_a?(Sketchup::Group) ? entity.entities : entity.definition.entities
+        list.each do |child|
+          case child
+          when Sketchup::Face
+            add_face(child, inner, child.material || own_mat, name, own)
+            budget[0] += 1
+          when Sketchup::Edge
+            # Sketchup::Edge has no #material - it inherits from its container.
+            if !child.hidden? && child.faces.empty? && edge_budget[0] <= MAX_EDGES
+              add_edge(child, inner, own_mat, name, own, edge_budget)
+            end
+          when Sketchup::Group, Sketchup::ComponentInstance
+            child_node = build_node(child, inner, own_mat, entity_name(child),
+                                    children_seen, budget, edge_budget, false)
+            node[:children] << child_node if child_node
+          end
+          break if budget[0] > MAX_FACES
         end
-      when Sketchup::ComponentInstance
-        inner = tr * entity.transformation
-        entity.definition.entities.each do |child|
-          return true if collect(child, inner, entity.material || mat, name, buckets, budget, false, edge_budget)
-        end
+
+        node[:parts] = parts_from_buckets(own)
+        return nil if node[:parts].empty? && node[:children].empty?
+        return node
       end
-      false
+
+      nil
     rescue StandardError => e
-      puts "SU->GH collect skip: #{e.message}"
-      false
+      puts "SU->GH collect skip: #{e.class}: #{e.message}"
+      nil
+    end
+
+    def parts_from_buckets(buckets)
+      parts = []
+      buckets.each_value do |b|
+        b[:curves] = chain_segments(b.delete(:segs) || [])
+        next if b[:faces].empty? && b[:curves].empty?
+
+        parts << {
+          color: b[:color],
+          material: b[:material],
+          alpha: b[:alpha],
+          texture: b[:texture],
+          vertices: b[:vertices],
+          faces: b[:faces],
+          curves: b[:curves]
+        }
+      end
+      parts
+    end
+
+    def node_from_buckets(name, kind, buckets)
+      parts = parts_from_buckets(buckets)
+      return nil if parts.empty?
+      { name: name, kind: kind, parts: parts, children: [] }
     end
 
     def bucket_for(name, material, buckets)
-      color = material ? material.color.to_a[0, 3] : [200, 200, 200]
-      color = [200, 200, 200] if color.nil? || color.size < 3
+      info = material_info(material)
       # Keep one bucket per selected entity *and* per material: keying on the
       # colour alone merged every same-coloured object in the selection into a
       # single mesh under whichever name happened to come first.
-      key = "#{name}|#{color.join('_')}"
+      key = "#{name}|#{info[:key]}"
       buckets[key] ||= {
         name: name,
-        color: color,
+        color: info[:color],
+        material: info[:name],
+        alpha: info[:alpha],
+        texture: info[:texture],
         vertices: [],
         faces: [],
         curves: [],
@@ -333,6 +495,80 @@ module GHSyncSU
         polygons: 0,
         index: {}
       }
+    end
+
+    # Material facts that travel with a bucket to Rhino.  Rhino's Rendered
+    # mode ignores ObjectColor, so without these every pushed mesh renders
+    # white; the importer turns them into real Rhino materials.
+    def material_info(material)
+      unless material
+        return { color: [200, 200, 200], name: '', alpha: 255,
+                 texture: nil, key: 'default' }
+      end
+
+      @mat_cache ||= {}
+      cached = @mat_cache[material.object_id]
+      return cached if cached
+
+      rgb = material.color.to_a
+      color = [rgb[0].to_i, rgb[1].to_i, rgb[2].to_i]
+      color = [200, 200, 200] if color.size < 3
+
+      alpha = 255
+      begin
+        a = material.alpha.to_f
+        # SketchUp alpha is opacity 0..1; Rhino wants transparency 1 - alpha.
+        if a >= 0.0
+          alpha = (a * 255.0).round
+          alpha = 0 if alpha < 0
+          alpha = 255 if alpha > 255
+        end
+      rescue StandardError
+        alpha = 255
+      end
+
+      name = ''
+      begin
+        name = material.display_name.to_s.strip
+      rescue StandardError
+        name = ''
+      end
+      name = material.name.to_s.strip if name.empty?
+
+      texture = export_texture(material)
+      key = "#{name}|#{color.join('_')}|#{alpha}|#{texture}"
+      info = { color: color, name: name, alpha: alpha, texture: texture, key: key }
+      @mat_cache[material.object_id] = info
+      info
+    rescue StandardError
+      { color: [200, 200, 200], name: '', alpha: 255,
+        texture: nil, key: 'default' }
+    end
+
+    # Textures live inside the .skm or the .skp, so each one is written once
+    # to a stable PNG/JPG that the Rhino side can point its material at.
+    def export_texture(material)
+      tex = material.texture
+      return nil unless tex
+      width = tex.image_width.to_i
+      height = tex.image_height.to_i
+      return nil if width <= 0 || height <= 0
+
+      dir = File.join(Dir.home, 'gh_sync_textures')
+      Dir.mkdir(dir) unless File.directory?(dir)
+      source = File.basename(tex.filename.to_s)
+      source = 'texture' if source.empty?
+      ext = File.extname(source)
+      ext = '.png' if ext.empty?
+      stem = File.basename(source, ext)
+      safe = material.name.to_s.gsub(/[^0-9A-Za-z._-]+/, '_')
+      safe = 'mat' if safe.empty?
+      path = File.join(dir, "#{safe}_#{stem}_#{width}x#{height}#{ext}")
+      tex.write(path, true) unless File.exist?(path)
+      path
+    rescue StandardError => e
+      puts "SU->GH texture skip: #{e.message}"
+      nil
     end
 
     def add_edge(edge, tr, material, name, buckets, edge_budget)
