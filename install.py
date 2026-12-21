@@ -96,9 +96,18 @@ def install_plugin(plugins_dir):
                             os.path.join(plugins_dir, 'gh_sync_su.rb')))
     results.append(copy_one(os.path.join(PLUGIN_SRC, 'zz_gh_sync_autostart.rb'),
                             os.path.join(plugins_dir, 'zz_gh_sync_autostart.rb')))
-    for name in ('main.rb', 'server.rb', 'selection_push.rb'):
+    for name in ('main.rb', 'server.rb', 'selection_push.rb', 'toolbar.rb'):
         results.append(copy_one(os.path.join(PLUGIN_SRC, 'gh_sync_su', name),
                                 os.path.join(pkg, name)))
+    icons_src = os.path.join(PLUGIN_SRC, 'gh_sync_su', 'icons')
+    if os.path.isdir(icons_src):
+        icons_dst = os.path.join(pkg, 'icons')
+        if not os.path.isdir(icons_dst):
+            os.makedirs(icons_dst)
+        for name in sorted(os.listdir(icons_src)):
+            if name.lower().endswith(('.svg', '.png')):
+                results.append(copy_one(os.path.join(icons_src, name),
+                                        os.path.join(icons_dst, name)))
     return results
 
 
@@ -120,9 +129,14 @@ def check():
     if plugins:
         for rel in ('gh_sync_su.rb', 'zz_gh_sync_autostart.rb',
                     os.path.join('gh_sync_su', 'server.rb'),
-                    os.path.join('gh_sync_su', 'selection_push.rb')):
+                    os.path.join('gh_sync_su', 'selection_push.rb'),
+                    os.path.join('gh_sync_su', 'toolbar.rb')):
             path = os.path.join(plugins, rel)
             print('   %s %s' % ('OK ' if os.path.exists(path) else 'MISS', rel))
+        icons = os.path.join(plugins, 'gh_sync_su', 'icons')
+        n_icons = len([n for n in os.listdir(icons) if n.lower().endswith('.svg')]) \
+            if os.path.isdir(icons) else 0
+        print('   %s gh_sync_su/icons (%d svg)' % ('OK ' if n_icons >= 8 else 'MISS', n_icons))
     rhino = os.path.join(os.environ.get('APPDATA', ''),
                          'McNeel', 'Rhinoceros', '8.0', 'Plug-ins', 'GhSuLink.rhp')
     print('   %s %s' % ('OK ' if os.path.exists(rhino) else 'MISS', rhino))

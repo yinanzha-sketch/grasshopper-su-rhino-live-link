@@ -28,6 +28,8 @@ public class SuLinkStatusCommand : Command
         RhinoApp.WriteLine("  SuLinkRhino   push the selected Rhino objects to SketchUp");
         RhinoApp.WriteLine("  SuLinkRhinoLive  toggle auto push on Rhino selection change");
         RhinoApp.WriteLine("  SuLinkAlign   check the SU/Rhino coordinate calibration");
+        RhinoApp.WriteLine("  SuLinkGrid    compare the SketchUp grid with the local Rhino grid (sets the placement)");
+        RhinoApp.WriteLine("  SuLinkClear   empty SU_Selection (drop every accumulated SU push)");
         return Cmd.Emit(LinkRuntime.StatusCode());
     }
 }
@@ -73,6 +75,22 @@ public class SuLinkAlignCommand : Command
 
     protected override Result RunCommand(RhinoDoc doc, RunMode mode)
         => Cmd.Emit(LinkRuntime.AlignCode());
+}
+
+public class SuLinkGridCommand : Command
+{
+    public override string EnglishName => "SuLinkGrid";
+
+    protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        => Cmd.Emit(LinkRuntime.GridCode());
+}
+
+public class SuLinkClearCommand : Command
+{
+    public override string EnglishName => "SuLinkClear";
+
+    protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        => Cmd.Emit(LinkRuntime.ClearCode());
 }
 
 public class SuLinkRhinoCommand : Command

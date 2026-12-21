@@ -41,6 +41,9 @@ _state = {
     'lines': 0,
     'points': 0,
     'materials': 0,
+    'blocks': 0,
+    'groups': 0,
+    'definitions': 0,
     'skipped': 0,
     'write_ms': 0.0,
     'last': 0.0,
@@ -125,45 +128,292 @@ def _material_colour(ob, doc):
     return None
 
 
-def _walk_instance(inst, outer):
-    """Yield (RhinoObject, world-space Duplicated geometry) under a block."""
+def _export_geometry(ob, geo, doc, scale, name=None):
+    """One plain Rhino object -> payload geometry (mesh / polyline / point)."""
+    nm = name if name is not None else _object_name(ob, doc)
+    if isinstance(geo, Rhino.Geometry.Mesh):
+        return _mesh_object(nm, geo, scale)
+    if isinstance(geo, (Rhino.Geometry.Brep, Rhino.Geometry.Extrusion,
+                        Rhino.Geometry.Surface)):
+        return _mesh_object(nm, _to_mesh(geo), scale)
+    if isinstance(geo, Rhino.Geometry.Curve):
+        return _line_object(nm, geo, scale)
+    if isinstance(geo, Rhino.Geometry.Point):
+        return _point_object(nm, geo, scale)
+    return None
+
+
+def _first_group_index(ob, doc):
+    """First live Rhino group the object belongs to, or None."""
     try:
-        xf = inst.InstanceXform
-        chain = [xf] + list(outer)
-        defn = inst.InstanceDefinition
-        if defn is None:
-            return
-        subs = defn.GetObjects()
+        groups = ob.Attributes.GetGroupList()
     except Exception:
-        return
-
-    for sub in subs:
-        if isinstance(sub, Rhino.DocObjects.InstanceObject):
-            for item in _walk_instance(sub, chain):
-                yield item
-            continue
+        return None
+    for gidx in groups or []:
         try:
-            geo = sub.Geometry.Duplicate()
-            for t in chain:
-                geo.Transform(t)
+            gi = int(gidx)
         except Exception:
             continue
-        yield sub, geo
+        try:
+            if doc.Groups.IsDeleted(gi):
+                continue
+        except Exception:
+            pass
+        return gi
+    return None
 
 
-def _iter_geometry(doc, selected):
-    objs = selected if selected is not None else doc.Objects
-    for ob in objs:
-        if isinstance(ob, Rhino.DocObjects.InstanceObject):
-            for item in _walk_instance(ob, []):
-                yield item
+def _group_name(doc, index):
+    try:
+        nm = doc.Groups.GroupName(index)
+        if nm:
+            return str(nm)
+    except Exception:
+        pass
+    return 'Rhino_Group_%d' % index
+
+
+def _matrix16(xform, scale):
+    """Rhino Transform -> SketchUp column-major 16-list in payload mm.
+
+    Rhino stores a point transform with the translation in the right column
+    (M03/M13/M23).  SketchUp's Geom::Transformation#to_a is column-major too:
+    [xAxis(4), yAxis(4), zAxis(4), origin(4)], so only the origin needs the
+    document-unit -> mm factor.
+    """
+    def lin(v):
+        return round(float(v), 9)
+
+    def org(v):
+        return round(float(v) * scale, 4)
+
+    return [
+        lin(xform.M00), lin(xform.M10), lin(xform.M20), 0.0,
+        lin(xform.M01), lin(xform.M11), lin(xform.M21), 0.0,
+        lin(xform.M02), lin(xform.M12), lin(xform.M22), 0.0,
+        org(xform.M03), org(xform.M13), org(xform.M23), 1.0,
+    ]
+
+
+def _nested_block_ref(sub, doc):
+    """(definition, xform) for a block reference stored inside a definition.
+
+    RhinoCommon hands back nested references either as InstanceObject or as a
+    plain RhinoObject whose Geometry is an InstanceReferenceGeometry; support
+    both so nested blocks survive the trip to SketchUp components.
+    """
+    if isinstance(sub, Rhino.DocObjects.InstanceObject):
+        try:
+            return sub.InstanceDefinition, sub.InstanceXform
+        except Exception:
+            return None, None
+    try:
+        geo = sub.Geometry
+    except Exception:
+        geo = None
+    if not isinstance(geo, Rhino.Geometry.InstanceReferenceGeometry):
+        return None, None
+    child = None
+    try:
+        child = doc.InstanceDefinitions.Find(geo.ParentIdefId, True)
+    except Exception:
+        child = None
+    try:
+        xform = geo.Xform
+    except Exception:
+        xform = None
+    return child, xform
+
+
+def _definition_objects(idef, doc, scale, definitions):
+    """Export one Rhino block definition's content in its local frame (mm).
+
+    The definition is registered under key str(idef.Id); nested blocks become
+    nested payload blocks pointing at their own definition, so SketchUp can
+    rebuild the whole definition tree as component definitions.
+    """
+    key = str(idef.Id)
+    if key in definitions:
+        return key
+    definitions[key] = {'name': (idef.Name or 'Block'), 'objects': []}
+
+    objs = []
+    try:
+        subs = idef.GetObjects()
+    except Exception:
+        subs = []
+    for sub in subs or []:
+        child, child_xform = _nested_block_ref(sub, doc)
+        if child is not None and child_xform is not None:
+            child_key = _definition_objects(child, doc, scale, definitions)
+            objs.append({
+                'type': 'block',
+                'name': _object_name(sub, doc, child.Name or 'Block'),
+                'definition': child_key,
+                'transform': _matrix16(child_xform, scale),
+            })
             continue
         try:
-            geo = ob.Geometry
+            geo = sub.Geometry
         except Exception:
             continue
-        if geo is not None:
-            yield ob, geo
+        if isinstance(geo, Rhino.Geometry.InstanceReferenceGeometry):
+            # Dangling reference (definition missing) - nothing to rebuild.
+            continue
+        entry = _export_geometry(sub, geo, doc, scale, _object_name(sub, doc))
+        if entry is None:
+            continue
+        colour = _material_colour(sub, doc)
+        if colour:
+            entry['material'] = {'color': colour}
+        objs.append(entry)
+
+    definitions[key]['objects'] = objs
+    return key
+
+
+def _export_instance(ob, defn, doc, scale, definitions):
+    """One Rhino block instance -> payload block (definition + placement)."""
+    if defn is None:
+        return None
+    key = _definition_objects(defn, doc, scale, definitions)
+    if not definitions[key]['objects']:
+        return None
+    try:
+        xform = ob.InstanceXform
+    except Exception:
+        return None
+    return {
+        'type': 'block',
+        'name': _object_name(ob, doc, defn.Name or 'Block'),
+        'definition': key,
+        'transform': _matrix16(xform, scale),
+    }
+
+
+def build_payload(only_selected=True, root=None):
+    """Build the SketchUp payload for the selection (or the whole document).
+
+    Block instances travel as blocks referencing shared definitions (SketchUp
+    rebuilds them as component instances), objects that belong to a Rhino
+    group are nested in a payload group (SketchUp group), and everything else
+    stays a plain mesh / polyline / point object.
+    """
+    doc = Rhino.RhinoDoc.ActiveDoc
+    if doc is None:
+        raise RuntimeError('no active Rhino document')
+
+    selected = None
+    if only_selected:
+        try:
+            selected = list(doc.Objects.GetSelectedObjects(False, False))
+        except Exception as ex:
+            raise RuntimeError('cannot read Rhino selection: %s' % ex)
+        if not selected:
+            raise RuntimeError('nothing selected in Rhino - select objects first')
+    else:
+        selected = list(doc.Objects)
+
+    scale = _unit_scale(doc)
+    counter = {}
+
+    def unique(base):
+        n = counter.get(base, 0) + 1
+        counter[base] = n
+        return base if n == 1 else '%s_%d' % (base, n)
+
+    definitions = {}
+    objects = []
+    groups = {}
+    n_objects = n_v = n_f = n_mat = n_skip = 0
+    n_meshes = n_lines = n_points = n_blocks = 0
+
+    for ob in selected:
+        try:
+            is_instance = isinstance(ob, Rhino.DocObjects.InstanceObject)
+        except Exception:
+            is_instance = False
+
+        if is_instance:
+            entry = _export_instance(ob, ob.InstanceDefinition, doc, scale, definitions)
+            if entry is None:
+                n_skip += 1
+                continue
+            entry['name'] = unique(entry['name'])
+            n_blocks += 1
+        else:
+            try:
+                geo = ob.Geometry
+            except Exception:
+                geo = None
+            if geo is None:
+                n_skip += 1
+                continue
+            nm = unique(_object_name(ob, doc))
+            entry = _export_geometry(ob, geo, doc, scale, nm)
+            if entry is None:
+                n_skip += 1
+                continue
+            colour = _material_colour(ob, doc)
+            if colour:
+                entry['material'] = {'color': colour}
+                n_mat += 1
+            if entry['type'] == 'mesh':
+                n_meshes += 1
+                n_v += len(entry['vertices'])
+                n_f += len(entry['faces'])
+            elif entry['type'] == 'polyline':
+                n_lines += 1
+            elif entry['type'] == 'point':
+                n_points += 1
+
+        n_objects += 1
+        gidx = _first_group_index(ob, doc)
+        if gidx is not None:
+            node = groups.get(gidx)
+            if node is None:
+                node = {'type': 'group', 'name': _group_name(doc, gidx), 'objects': []}
+                groups[gidx] = node
+            node['objects'].append(entry)
+        else:
+            objects.append(entry)
+
+    for gidx in sorted(groups.keys()):
+        node = groups[gidx]
+        if node['objects']:
+            objects.append(node)
+
+    # Definition geometry is shared; report its vertices/faces once.
+    for d in definitions.values():
+        for sub in d.get('objects') or []:
+            if sub.get('type') == 'mesh':
+                n_v += len(sub.get('vertices') or [])
+                n_f += len(sub.get('faces') or [])
+
+    root = (root or ROOT_NAME).strip() or ROOT_NAME
+    stats = {
+        'objects': n_objects,
+        'verts': n_v,
+        'faces': n_f,
+        'meshes': n_meshes,
+        'lines': n_lines,
+        'points': n_points,
+        'materials': n_mat,
+        'blocks': n_blocks,
+        'groups': len(groups),
+        'definitions': len(definitions),
+        'skipped': n_skip,
+        'root': root,
+    }
+    return {
+        'units': 'mm',
+        'root': root,
+        'source': 'rhino',
+        'revision': int(time.time() * 1000),
+        'stats': stats,
+        'definitions': definitions,
+        'objects': objects,
+    }
 
 
 def _to_mesh(geo):
@@ -256,78 +506,6 @@ def _point_object(name, pt, scale):
                       round(loc.Z * scale, 1)]}
 
 
-def build_payload(only_selected=True, root=None):
-    doc = Rhino.RhinoDoc.ActiveDoc
-    if doc is None:
-        raise RuntimeError('no active Rhino document')
-
-    selected = None
-    if only_selected:
-        try:
-            selected = list(doc.Objects.GetSelectedObjects(False, False))
-        except Exception as ex:
-            raise RuntimeError('cannot read Rhino selection: %s' % ex)
-        if not selected:
-            raise RuntimeError('nothing selected in Rhino - select objects first')
-
-    scale = _unit_scale(doc)
-    counter = {}
-
-    def unique(base):
-        n = counter.get(base, 0) + 1
-        counter[base] = n
-        return base if n == 1 else '%s_%d' % (base, n)
-
-    objects = []
-    n_v = n_f = n_mat = n_skip = 0
-    for ob, geo in _iter_geometry(doc, selected):
-        nm = unique(_object_name(ob, doc))
-        obj = None
-        if isinstance(geo, Rhino.Geometry.Mesh):
-            obj = _mesh_object(nm, geo, scale)
-        elif isinstance(geo, (Rhino.Geometry.Brep, Rhino.Geometry.Extrusion,
-                              Rhino.Geometry.Surface)):
-            obj = _mesh_object(nm, _to_mesh(geo), scale)
-        elif isinstance(geo, Rhino.Geometry.Curve):
-            obj = _line_object(nm, geo, scale)
-        elif isinstance(geo, Rhino.Geometry.Point):
-            obj = _point_object(nm, geo, scale)
-
-        if obj is None:
-            n_skip += 1
-            continue
-
-        colour = _material_colour(ob, doc)
-        if colour:
-            obj['material'] = {'color': colour}
-            n_mat += 1
-        if obj['type'] == 'mesh':
-            n_v += len(obj['vertices'])
-            n_f += len(obj['faces'])
-        objects.append(obj)
-
-    root = (root or ROOT_NAME).strip() or ROOT_NAME
-    stats = {
-        'objects': len(objects),
-        'verts': n_v,
-        'faces': n_f,
-        'meshes': len([o for o in objects if o['type'] == 'mesh']),
-        'lines': len([o for o in objects if o['type'] == 'polyline']),
-        'points': len([o for o in objects if o['type'] == 'point']),
-        'materials': n_mat,
-        'skipped': n_skip,
-        'root': root,
-    }
-    return {
-        'units': 'mm',
-        'root': root,
-        'source': 'rhino',
-        'revision': int(time.time() * 1000),
-        'stats': stats,
-        'objects': objects,
-    }
-
-
 # --------------------------------------------------------------------------- #
 # payload write
 # --------------------------------------------------------------------------- #
@@ -399,6 +577,9 @@ def push(only_selected=True, root=None):
     _state['lines'] = st['lines']
     _state['points'] = st['points']
     _state['materials'] = st['materials']
+    _state['blocks'] = st.get('blocks', 0)
+    _state['groups'] = st.get('groups', 0)
+    _state['definitions'] = st.get('definitions', 0)
     _state['skipped'] = st['skipped']
     _state['write_ms'] = (now - t0) * 1000.0
     _state['last'] = now
@@ -411,10 +592,11 @@ def push(only_selected=True, root=None):
 
 def summary():
     s = _state
-    return ('RH->SU  root=%s  objects=%d faces=%d lines=%d points=%d mats=%d  %.0fms  error=%s'
+    return ('RH->SU  root=%s  objects=%d faces=%d lines=%d points=%d mats=%d blocks=%d groups=%d defs=%d  %.0fms  error=%s'
             % (s.get('root') or ROOT_NAME, s.get('objects', 0),
                s.get('faces', 0), s.get('lines', 0), s.get('points', 0),
-               s.get('materials', 0), s.get('write_ms', 0.0),
+               s.get('materials', 0), s.get('blocks', 0), s.get('groups', 0),
+               s.get('definitions', 0), s.get('write_ms', 0.0),
                s.get('error')))
 
 

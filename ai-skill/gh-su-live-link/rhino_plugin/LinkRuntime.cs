@@ -301,7 +301,11 @@ if slot is not None and slot.get('ns'):
     print('SU->GH already running  ' + str(slot['ns']['summary']()))
 else:
     path = '__DIR__/su_to_gh.py'
-    ns = {'__name__': 'ghsulink_su_to_gh', '__file__': path}
+    # Starting the listener by hand should still import a push that arrived
+    # while it was off; only the automatic start on Rhino launch ignores the
+    # payload file left behind by the previous session.
+    ns = {'__name__': 'ghsulink_su_to_gh', '__file__': path,
+          'SU_TO_GH_REPLAY_PENDING': True}
     exec compile(codecs.open(path, 'r', 'utf-8').read(), path, 'exec') in ns
     print('SU->GH started  ' + str(ns['summary']()))
 ";
@@ -355,6 +359,31 @@ else:
         return code.Replace("__DIR__", PyDir);
     }
 
+    public static string ClearCode()
+    {
+        const string code = @"
+import System
+slot = System.AppDomain.CurrentDomain.GetData('su_to_gh')
+if slot is None or not slot.get('ns'):
+    import Rhino
+    doc = Rhino.RhinoDoc.ActiveDoc
+    n = 0
+    if doc is not None:
+        layer = doc.Layers.Find('SU_Selection', True)
+        if layer >= 0:
+            objects = doc.Objects.FindByLayer('SU_Selection')
+            if objects is not None:
+                for ob in objects:
+                    if doc.Objects.Delete(ob, True):
+                        n += 1
+            doc.Views.Redraw()
+    print('SU->Rhino cleared %d objects from layer SU_Selection' % n)
+else:
+    print('SU->Rhino ' + str(slot['ns']['clear_pushed']()))
+";
+        return code;
+    }
+
     public static string AlignCode()
     {
         const string code = @"
@@ -367,7 +396,26 @@ else:
     print(ns['doctor']())
     print('')
     print(ns['align_status']())
+    print('')
+    print(ns['grid_status']())
 ";
         return code;
+    }
+
+    public static string GridCode()
+    {
+        const string code = @"
+import codecs, System
+slot = System.AppDomain.CurrentDomain.GetData('su_to_gh')
+if slot is not None and slot.get('ns'):
+    ns = slot['ns']
+    ns['grid_align'](True)
+else:
+    path = '__DIR__/su_to_gh.py'
+    ns = {'__name__': 'ghsulink_grid', '__file__': path, 'SU_TO_GH_AUTORUN': False}
+    exec compile(codecs.open(path, 'r', 'utf-8').read(), path, 'exec') in ns
+    ns['grid_align'](True)
+";
+        return code.Replace("__DIR__", PyDir);
     }
 }

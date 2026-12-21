@@ -16,6 +16,10 @@ module GHSyncSU
       UI.messagebox("GH Sync 文件路径：\n#{sync_file_path}")
     end
 
+    def watching?
+      !!@timer_running
+    end
+
     def start_watch
       if @timer_running
         UI.messagebox("GH Sync 文件监听已经在运行。")
@@ -35,9 +39,9 @@ module GHSyncSU
       UI.messagebox("GH Sync 文件监听已启动。\n监听文件：\n#{sync_file_path}")
     end
 
-    def stop_watch
+    def stop_watch(quiet = false)
       @timer_running = false
-      UI.messagebox("GH Sync 文件监听已停止。")
+      UI.messagebox("GH Sync 文件监听已停止。") unless quiet
     end
 
     def import_now
@@ -107,6 +111,11 @@ module GHSyncSU
       @used_materials = []
       @split = 0
       @repaired = 0
+      # Block definitions + component instances (Rhino blocks -> SketchUp
+      # components).  Flat payloads without these keys keep working as before.
+      @payload_root = root_name_for(payload)
+      @definitions = payload['definitions'] || {}
+      @definition_cache = {}
       objects.each do |obj|
         import_object(entities, obj, units_scale, map)
       end
@@ -145,9 +154,158 @@ module GHSyncSU
       group
     end
 
+    # Rhino payload placement (column-major 16 values in payload mm) ->
+    # SketchUp transformation (internally inches, so only the origin scales).
+    def build_transformation(values, units_scale)
+      return Geom::Transformation.new if values.nil? || values.length < 16
+
+      a = values.map { |v| v.to_f }
+      s = units_scale.to_f
+      a[12] *= s
+      a[13] *= s
+      a[14] *= s
+      Geom::Transformation.new(a)
+    rescue StandardError
+      Geom::Transformation.new
+    end
+
+    # Rhino block definitions become SketchUp component definitions, one per
+    # definition, reused by every instance of it in the payload.  Our own
+    # definitions are tagged with a gh_sync/rh_def marker so a foreign
+    # definition with the same name is never touched.
+    def find_or_create_component_definition(key, data, units_scale)
+      marker = "#{@payload_root}|#{key}"
+      return @definition_cache[marker] if @definition_cache[marker]
+
+      @definition_cache[marker] = nil # guard against cyclic references
+      model = Sketchup.active_model
+      defn = nil
+      model.definitions.each do |d|
+        next unless d.respond_to?(:get_attribute)
+        if d.get_attribute('gh_sync', 'rh_def') == marker
+          defn = d
+          break
+        end
+      end
+
+      if defn
+        defn.entities.clear!
+      else
+        wanted = data['name'].to_s.strip
+        wanted = 'Rh_Block' if wanted.empty?
+        defn = model.definitions.add(unique_definition_name(model, wanted))
+      end
+
+      (data['objects'] || []).each do |sub|
+        import_definition_object(defn, sub, units_scale)
+      end
+
+      begin
+        defn.set_attribute('gh_sync', 'rh_def', marker)
+      rescue StandardError
+        nil
+      end
+      @definition_cache[marker] = defn
+      defn
+    end
+
+    def unique_definition_name(model, base)
+      return base if model.definitions[base].nil?
+
+      i = 2
+      loop do
+        candidate = "#{base}_#{i}"
+        return candidate if model.definitions[candidate].nil?
+        i += 1
+      end
+    end
+
+    # One geometry object inside a component definition: mesh / polyline /
+    # point, or a nested block (nested component instance).
+    def import_definition_object(defn, obj, units_scale)
+      entities = defn.entities
+      case obj['type']
+      when 'mesh'
+        before = {}
+        entities.grep(Sketchup::Face).each { |f| before[f] = true }
+        import_mesh(entities, obj, units_scale)
+        mat = resolve_material(obj['material'], obj['name'].to_s, {})
+        if mat
+          entities.grep(Sketchup::Face).each do |f|
+            next if before[f]
+            begin
+              f.material = mat
+              f.back_material = mat
+            rescue StandardError
+              nil
+            end
+          end
+          @used_materials << mat.name
+        end
+      when 'polyline'
+        import_polyline(entities, obj, units_scale)
+      when 'point'
+        import_point(entities, obj, units_scale)
+      when 'block'
+        child_key = obj['definition']
+        child_data = @definitions[child_key]
+        return unless child_data
+        child = find_or_create_component_definition(child_key, child_data, units_scale)
+        return unless child
+        begin
+          inst = entities.add_instance(child, build_transformation(obj['transform'], units_scale))
+          nm = obj['name'].to_s
+          inst.name = nm unless nm.empty?
+          mat = resolve_material(obj['material'], nm, {})
+          if mat
+            inst.material = mat
+            @used_materials << mat.name
+          end
+        rescue StandardError => e
+          puts "GH Sync: nested block import failed: #{e.message}"
+        end
+      end
+    rescue StandardError => e
+      puts "GH Sync: definition part failed: #{e.message}"
+    end
+
     def import_object(parent_entities, obj, units_scale, map = {})
       type = obj['type']
       name = obj['name'] || 'GH_Object'
+
+      case type
+      when 'group'
+        # Rhino group -> SketchUp group with its children inside.
+        group = parent_entities.add_group
+        group.name = name
+        group.set_attribute('gh_sync', 'source_id', obj['id']) if obj['id']
+        apply_material(group, obj['material'], name, map)
+        (obj['objects'] || obj['children'] || []).each do |sub|
+          import_object(group.entities, sub, units_scale, map)
+        end
+        return group
+      when 'block'
+        # Rhino block instance -> SketchUp component instance of the shared
+        # component definition.
+        key = obj['definition']
+        data = @definitions[key]
+        unless data
+          puts "GH Sync: block '#{name}' references unknown definition #{key}"
+          return nil
+        end
+        defn = find_or_create_component_definition(key, data, units_scale)
+        return nil unless defn
+        begin
+          inst = parent_entities.add_instance(defn, build_transformation(obj['transform'], units_scale))
+          inst.name = name unless name.to_s.empty?
+          inst.set_attribute('gh_sync', 'source_id', obj['id']) if obj['id']
+          apply_material(inst, obj['material'], name, map)
+          return inst
+        rescue StandardError => e
+          puts "GH Sync: block import failed (#{name}): #{e.message}"
+          return nil
+        end
+      end
 
       group = parent_entities.add_group
       group.name = name
@@ -165,6 +323,7 @@ module GHSyncSU
       else
         puts "Unsupported object type: #{type}"
       end
+      group
     end
 
     # ------------------------------------------------------------------ #
@@ -199,7 +358,9 @@ module GHSyncSU
       Sketchup.active_model.materials[key]
     end
 
-    def apply_material(group, material_data, obj_name = nil, map = {})
+    # Resolve the SketchUp material a payload material block asks for, without
+    # assigning it anywhere (component definition faces are painted directly).
+    def resolve_material(material_data, obj_name = nil, map = {})
       mat = nil
 
       if obj_name && map[obj_name]
@@ -226,9 +387,18 @@ module GHSyncSU
         end
       end
 
+      mat
+    end
+
+    def apply_material(group, material_data, obj_name = nil, map = {})
+      mat = resolve_material(material_data, obj_name, map)
       return unless mat
 
-      group.material = mat
+      begin
+        group.material = mat
+      rescue StandardError
+        return
+      end
       @used_materials << mat.name
     end
 
@@ -378,6 +548,21 @@ module GHSyncSU
     # Rename GHSyncMat_<rgb> to the material currently on the group, so a
     # re-solve keeps it. Run after painting materials by hand with the
     # paint bucket.
+    # Things a material can be assigned to / remembered from: the per-object
+    # groups of flat payloads, Rhino-group groups and block instances
+    # (component instances) after the group/block update.
+    def material_holder?(entity)
+      entity.is_a?(Sketchup::Group) || entity.is_a?(Sketchup::ComponentInstance)
+    end
+
+    def holder_name(entity)
+      name = entity.respond_to?(:name) ? entity.name.to_s : ''
+      if name.empty? && entity.is_a?(Sketchup::ComponentInstance)
+        name = entity.definition.name.to_s
+      end
+      name
+    end
+
     def remember_materials
       model = Sketchup.active_model
       root = target_root(model)
@@ -389,14 +574,15 @@ module GHSyncSU
       map = material_map(root)
       added = []
       root.entities.each do |g|
-        next unless g.is_a?(Sketchup::Group)
-        next if g.name.to_s.empty?
+        next unless material_holder?(g)
+        nm = holder_name(g)
+        next if nm.empty?
         spec = material_spec(g.material)
         next unless spec
         next if spec.start_with?('GHSyncMat_', 'GHSyncTex_')
-        next if map[g.name] == spec
-        map[g.name] = spec
-        added << "#{g.name} -> #{spec}"
+        next if map[nm] == spec
+        map[nm] = spec
+        added << "#{nm} -> #{spec}"
       end
 
       save_material_map(root, map)
@@ -438,11 +624,16 @@ module GHSyncSU
       map = material_map(root)
       n = 0
       root.entities.each do |g|
-        next unless g.is_a?(Sketchup::Group)
-        next if g.name.to_s.empty?
-        next if only && g.name != only
-        g.material = target
-        map[g.name] = spec
+        next unless material_holder?(g)
+        nm = holder_name(g)
+        next if nm.empty?
+        next if only && nm != only
+        begin
+          g.material = target
+        rescue StandardError
+          next
+        end
+        map[nm] = spec
         n += 1
       end
       save_material_map(root, map)
@@ -488,6 +679,9 @@ module GHSyncSU
       sub.add_item('Push Selection to GH') { GHSyncSU::SelectionPush.push(false) }
       sub.add_item('Watch Selection -> GH') { GHSyncSU::SelectionPush.toggle_watch }
       sub.add_separator
+      sub.add_item('Export Grid for Alignment') { GHSyncSU::GridPush.push(false) }
+      sub.add_item('Show Grid Alignment Result') { UI.messagebox(GHSyncSU::GridPush.result_report) }
+      sub.add_separator
       sub.add_item('Show Sync File Path') { show_file_path }
       sub
     end
@@ -531,6 +725,12 @@ module GHSyncSU
       polys = split_polygons(faces, points, planar_tol)
       return if polys.empty?
 
+      # Several parts can share one Entities collection (a component
+      # definition holds one geometry object per material), so the area check
+      # may only look at the faces this call added.
+      before = {}
+      entities.grep(Sketchup::Face).each { |f| before[f] = true }
+
       add_polygons(entities, polys, points)
 
       # add_faces_from_mesh drops a polygon it cannot build and says nothing,
@@ -539,10 +739,10 @@ module GHSyncSU
       # area instead of face count - SketchUp merges coplanar faces, so the
       # count is legitimately lower even when nothing is missing.
       expected = polys.inject(0.0) { |sum, p| sum + polygon_area(p, points) }
-      actual = entities.grep(Sketchup::Face).inject(0.0) { |sum, f| sum + f.area }
+      actual = entities.grep(Sketchup::Face).inject(0.0) { |sum, f| before[f] ? sum : sum + f.area }
       return if expected <= 0.0 || actual >= expected - (expected * 1e-4)
 
-      rebuild_as_triangles(entities, polys, points)
+      rebuild_as_triangles(entities, polys, points, before)
       @repaired = (@repaired || 0) + 1
     end
 
@@ -565,9 +765,15 @@ module GHSyncSU
     end
 
     # Triangles are planar by definition, so they always survive. Used only
-    # when the area check proves something still went missing.
-    def rebuild_as_triangles(entities, polys, points)
-      entities.clear!
+    # when the area check proves something still went missing.  With a
+    # `before` set only the faces added by this import are replaced; nil keeps
+    # the old "this Entities belongs to one object" behaviour.
+    def rebuild_as_triangles(entities, polys, points, before = nil)
+      if before
+        entities.grep(Sketchup::Face).each { |f| entities.erase_entities(f) unless before[f] }
+      else
+        entities.clear!
+      end
       polys.each do |poly|
         triangulate(poly, points).each do |tri|
           a, b, c = tri.map { |i| points[i] }

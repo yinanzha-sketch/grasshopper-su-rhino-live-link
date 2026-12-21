@@ -45,6 +45,9 @@ python install.py --check
 | `<Plugins>/gh_sync_su/main.rb` | 菜单入口 |
 | `<Plugins>/gh_sync_su/server.rb` | GH → SU 文件监听 |
 | `<Plugins>/gh_sync_su/selection_push.rb` | SU → Rhino 选区导出 |
+| `<Plugins>/gh_sync_su/toolbar.rb` | SU 侧 `GhSuLink` 工具栏（9 个图标按钮，与 Rhino 工具栏同一套图标）|
+| `<Plugins>/gh_sync_su/grid_push.rb` | 轴网对位前置：导出 SU 轴网线到 `~/gh_sync_grid.json`（只读模型）|
+| `<Plugins>/gh_sync_su/icons/*.svg` | 工具栏图标（IconGen 生成的 24px SVG）|
 | `<target>/su_to_gh.py` | Rhino 侧监听 + 图层重建 + 坐标校准 |
 | `<target>/align_su.py` | 一键对齐 |
 | `<target>/gh_su_live.py` | GH → SU 通用桥接 |
@@ -60,8 +63,25 @@ python install.py --check
 
 ```ruby
 GHSyncSUAuto.status
-# => {server: true, push: true, watch: {watching: true, ...}, auto_started: true}
+# => {server: true, push: true, toolbar: true, watch: {watching: true, ...}, auto_started: true}
 ```
+
+SketchUp 顶部同时出现 `GhSuLink` 工具栏（与 Rhino 同一套 9 个图标，按 SU 侧职责接线）：
+
+| 图标 | 按钮 | SketchUp 侧动作 |
+|---|---|---|
+| 状态 | 状态 | 弹窗显示 SU 侧状态：文件监听开/关、选区监听与推送次数、校准摘要 |
+| 校准 | 校准 | 读 `~/gh_sync_align.json` 显示偏移；与当前 .skp 不符时警示过期（校准仍在 Rhino 跑）；底部附轴网对位结果 |
+| 网格+点 | 轴网对位 | 先发轴网去 Rhino：导出名字含 轴网/AXIS/GRID 的图层或组里的边线（只读），Rhino 自动与本地轴网比对并定定位原则 |
+| 立方体→箭头 | Rhino → SU | 立即把最近一次推送导入当前模型（Import Now）|
+| 网格→箭头 | GH → SU | 开关 GH / Rhino → SU 文件监听（自动导入）|
+| 循环 + 立方体 | 推送选区 | 把当前选区一次性推去 Rhino 图层 `SU_Selection`（**SU→Rhino 的唯一默认入口**，不点不会推）|
+| 循环 + 网格 | 材质记忆 | Remember SU Materials：记住手工材质映射 |
+| 播放 | 监听 开 | 可选自动跟随：开启后选区一变化就自动推（默认关，容易误操作）|
+| 停止 | 监听 关 | 关闭自动跟随，回到手动推送（默认状态）|
+
+> 工具栏图标与 Rhino RUI 同源，由 `rhino_plugin/tools/IconGen` 一套图元生成：
+> `dotnet run --project tools/IconGen -- dist/GhSuLink.rui --su-icons "..\sketchup-plugin\gh_sync_su\icons"`。
 
 ---
 
@@ -149,11 +169,17 @@ SU 里选个物体 → 0.2–0.5s → Rhino `SU_Selection` 图层出现网格。
 
 ```bash
 cd ~/.workbuddy/skills/gh-su-live-link/rhino_plugin
-dotnet build GhSuLink.csproj -c Release     # net7.0-windows，引用本机 Rhino 8 的 RhinoCommon
-install.bat                                 # 拷到 %APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\
+dotnet build GhSuLink.csproj -c Release     # net8.0-windows，引用 System\netcore\RhinoCommon
+install.bat                                 # 拷到 Plug-ins + 写 HKCU 注册 + 注册 RuiFile
 ```
 
-装完关掉 Rhino 再打开，命令行敲 `SuLinkStatus` 应该看到 `SU->GH : SU->Rhino layer=... imports=...`。
+装完关掉 Rhino 再打开，命令行敲 `SuLinkStatus` 应该看到 `SU->GH : SU->Rhino layer=... imports=...`，
+Rhino 顶部同时出现 `GhSuLink` 工具栏（9 个带图标按钮：状态、校准、轴网对位、Rhino→SU、GH→SU、
+Rhino 自动、GH 自动、监听开、监听关）。
+
+> 只把 `.rhp` 拷进 `%APPDATA%\McNeel\Rhinoceros\8.0\Plug-ins\` 不会加载；Rhino 要求
+> `HKCU\Software\McNeel\Rhinoceros\8.0\Plug-Ins\9c4e1a2b-7d3f-4b58-8e61-a2c5f0d93b47`
+> 下有注册项（`LoadMode=1`、`RuiFile` 指向 `GhSuLink.rui`）。`install.bat` 已经代劳。
 
 插件干了什么：
 
@@ -173,7 +199,9 @@ install.bat                                 # 拷到 %APPDATA%\McNeel\Rhinoceros
 | `SuLinkLive` | 开关「每次 GH 求解自动推全量」，默认关 |
 | `SuLinkRhino` | 把 Rhino 里选中的物体推去 SU（一次性，写 `RH_Selection` 组）|
 | `SuLinkRhinoLive` | 开关「Rhino 选区变化时自动推」，默认关 |
-| `SuLinkAlign` | 跑 `doctor()`，判断偏移是否过期 |
+| `SuLinkAlign` | 跑 `doctor()`，判断偏移是否过期，并显示最近一次轴网对位结果 |
+| `SuLinkGrid` | 轴网对位：比对 SU 轴网与 Rhino 本地轴网，求平移/旋转/缩放并保存校准（优先用选中的本地轴网）|
+| `SuLinkClear` | 清空 `SU_Selection` 图层（丢掉所有累积的 SU 推送） |
 
 **Rhino → SU**（新增）：不经过 Grasshopper，直接把 Rhino 当前选中的
 Brep / 曲面 / 拉伸 / 网格 / 曲线 / 点 / 块展开后写成同一份 payload，
@@ -185,10 +213,12 @@ Brep / 曲面 / 拉伸 / 网格 / 曲线 / 点 / 块展开后写成同一份 pay
 真要开，`SuLinkLive` 注册时不写首帧，等下一次求解才写。
 
 排错看 `%APPDATA%\McNeel\Rhinoceros\8.0\GhSuLink\ghsulink.log`，插件加载失败会写在里面而不是弹窗。
-卸载用 `uninstall.bat`（只删 Plug-ins 里那三个文件，解包脚本留着）。
+卸载用 `uninstall.bat`（删 Plug-ins 里 4 个文件并删 HKCU 注册项，解包脚本留着）。
 
 > 源码单源在 `rhino_plugin/*.cs` + `scripts/*.py`：py 脚本是 `EmbeddedResource`，
 > 改了 `scripts/su_to_gh.py` 必须重新 `dotnet build` 才会进插件。
+> 工具栏图标与 `GhSuLink.rui` 由 `rhino_plugin/tools/IconGen` 生成：
+> `dotnet run --project tools/IconGen -- dist/GhSuLink.rui`。
 
 ---
 
@@ -375,7 +405,7 @@ SU 材质库的贴图尺寸是**材质级共享属性**（铝板 1371mm、木纹
 ### 数据流
 
 ```
-SU 选区 ──0.35s 轮询签名──▶ selection_push.rb
+SU 选区 ──点「推送选区」按钮──▶ selection_push.rb（默认手动；开「监听 开」才 0.35s 自动跟随）
                             ├ 递归展开组/组件，transformation 逐层累乘
                             ├ 面：英寸 → 毫米，n-gon → 耳切三角化
                             ├ 线：端点 0.1mm 焊接 → 串成折线（分支处断开）
@@ -384,11 +414,13 @@ SU 选区 ──0.35s 轮询签名──▶ selection_push.rb
                                           │ WinForms Timer 每 0.2s 查 mtime
                             su_to_gh.py（Rhino 内 Python）
                             ├ 应用坐标校准（第 4 节）
-                            ├ 清空并重建图层 SU_Selection
+                            ├ 按 su_uid 增量更新图层 SU_Selection（同 uid 替换，其它保留）
                             ├ 面 → Mesh，线 → PolylineCurve（同一个对象都建）
                             ├ 异步 NewSolution 让 GH 重新求解
                             └ 对象不在视野内时 ZoomBoundingBox
 ```
+
+> **SU → Rhino 默认是手动推送**：选中物体不会自动过去（避免误点误推），在 SketchUp 里点工具栏「推送选区」（或菜单 Push Selection to GH）才会导出。旧的可选自动跟随仍保留在「监听 开 / 监听 关」按钮里，默认关；启动脚本不再自动 `start_watch`。
 
 ### 只选线也能同步
 
@@ -404,7 +436,7 @@ SU 选区 ──0.35s 轮询签名──▶ selection_push.rb
 - 选中的散线会**合并成一个对象** `Edges`，不是每条边一个对象——否则选 400 条线，Rhino 里就是 400 个 `Edge_n`。
 - 端点按 0.1mm 焊接后**串成折线**：一个矩形 = 5 个点（首尾重合 + `closed: true`），一段圆弧 = 一条连续折线。
 - 遇到度数 ≠ 2 的节点就断开，所以分支/交叉线不会被硬拼成一条。
-- 上限 `MAX_EDGES = 20_000`，超了置 `truncated` 并只推前面的部分。
+- 上限 `MAX_EDGES = 200_000`，超了置 `truncated` 并只推前面的部分。
 - 面 + 线混选（组里既有面又有线框）时，同一个 Rhino 对象会同时拿到 `Mesh` 和 `PolylineCurve`。
 
 payload 里每条线长这样（毫米，已转世界坐标）：
@@ -416,15 +448,30 @@ payload 里每条线长这样（毫米，已转世界坐标）：
 
 Rhino 侧用 `PolylineCurve` 落地；一个对象里有多个不连通段时命名为 `名字_c1`、`名字_c2`。
 
-### 组和组件怎么识别
+### 组和组件怎么识别（SU 组 → Rhino 组，SU 组件 → Rhino 块）
 
-每个**选中的顶层对象**导出为一个独立 Rhino 对象：
+每个选中的顶层对象导出一棵层级节点树，**SU 的组与组件在 Rhino 里各有对应，不再拍平**：
 
-- 名字：实例名优先；匿名组/组件退到 `definition.name`（大纲里看到的 `组#104`、`Car 015`）。
-- 重名：同一定义的第二个实例自动变 `Car 015_2`。
-- 类型：`kind` 记 `group` / `component` / `face`，Rhino 侧写进 UserString `su_kind`。
-- 多材质：一个组有几个材质就拆成几个对象，各自带颜色。
-- 分桶键必须是 `"#{name}|#{color}"` —— 只按颜色分桶会把所有同色对象并成一个网格。
+- **组（Group）→ Rhino 组（Group）**：组自己的几何（按材质拆 part）落在 `SU_Selection` 图层；整个子树创建的对象都 `AddToGroup` 进同名 Rhino 组。嵌套组利用 Rhino「一个对象可同时属于多个组」自然形成嵌套成员关系。组带 UserString `su_group_uid`，重复推送复用同一组（重名或名字被占用时自动 `_2`）。
+- **组件实例（ComponentInstance）→ Rhino 块（Block）**：每个 SU 组件**定义**（键为 `definition.persistent_id`）对应一个 Rhino 块定义 `InstanceDefinition`，定义内几何保持 SketchUp 本地 mm 坐标；每个组件节点放一个块实例 `InstanceObject`，placement 来自节点 `transform` 矩阵（SketchUp `to_a` 列主序 16 值，mm）。同一组件定义的多个实例共享同一个块定义，多个组件节点各放一个实例。
+- **嵌套**：组件里嵌组件 → Rhino 块定义内的嵌套块引用 `InstanceReferenceGeometry`；组件里的组按定义局部坐标并入该块定义几何。组里嵌组件 → 块实例按世界坐标放置并加入外层 Rhino 组。
+- **对齐校准**：块定义几何不套校准；校准矩阵（平移 / 旋转 Z / 缩放）左乘到顶层块实例的 placement 上（`_align_transform() * placement`）；组与散件仍直接作用在世界坐标上。
+- **块定义去重与增量**：块定义写 UserString `su_def_uid`（来源组件定义）和 `su_def_hash`（几何指纹）。重推时按 uid 找到原定义：指纹没变就只更新实例（移动 / 改名不重建块几何），几何变了才 `ModifyGeometry`；定义名可跟 SU 定义改名（不与他人重名时）。
+- 对象命名 / UserString：Rhino 对象名 = 完整层级路径（如 `组#31/幕墙/窗_3`）；写 `su_path` / `su_kind` / `su_definition`，叶子与块实例写 `su_uid`（SU `persistent_id`）。块实例属性不覆盖颜色/材质，颜色随定义几何走；只有子节点没有自身几何的容器不产生空对象，层级由 Rhino 组和块引用来体现。
+- 所有对象仍落在同一个 `SU_Selection` 图层，GhPython 的读法不变（Geometry Pipeline 也能直接引用）。**旧版扁平 payload**（组件节点没有 `transform`）仍按老逻辑把节点几何直接落到图层，兼容旧 SU 插件。
+- **多次推送累积**：每个节点带 `uid`（SU `persistent_id`），Rhino 对象写 `su_uid`；新推送只删除/替换 uid 相同的旧对象（块实例同样重建），其余保留 —— 先选 A 再选 B，A 仍在；重新选中改过的 A，A 被更新而不影响 B。没有 uid 的旧版 payload 仍整层替换。`SuLinkClear` 清空全部累积对象。
+- payload 结构：`objects: [{ name, kind, uid, definition, definition_uid, transform: [16 个数, 列主序 mm], parts: [{color, vertices, faces, curves}], children: [...] }]`，`stats` 增加 `groups / components / definitions`。
+- 代价：对象数从「每个 part 一个对象」变为「组 / 块实例 / 散件节点」计数，但块定义内部的几何仍会进入 Rhino；实例极多的大场景推送与重建更慢。
+- 分桶键仍必须是 `"#{name}|#{color}"` —— 只按颜色分桶会把所有同色对象并成一个网格。
+
+### Rhino 块 / 组 → SketchUp 组件 / 组
+
+`rhino_to_su.py` 与 `gh_su_live.py` 的 payload 现在也带 `definitions`：
+
+- Rhino **组**（对象 `GetGroupList()` 的第一个未删除组）→ payload `{'type':'group', ...}` → SU 组。嵌套/交叉组目前只取首个所属组，不逐层还原。
+- Rhino **块实例** → payload `{'type':'block','definition':键,'transform':矩阵}`；块定义内容单独放在 `definitions[键] = {name, objects}`，按块定义 Id 去重。嵌套块在定义里递归成 `block` 对象。
+- SU 侧（`server.rb`）按 `definitions` 生成/复用组件定义：定义带 `gh_sync|rh_def = "<根组名>|<键>"` 标记，重复推送先 `entities.clear!` 再重建；块实例 `add_instance` 到对象/组/定义里，保留嵌套组件与块实例 placement；材质挂到定义内面与实例上，实例名与 `source_id` 照旧。
+- 没有 `definitions` 的旧版 payload（纯 mesh/polyline/point）仍按原逻辑工作。
 
 ### GH 侧：用 GhPython 电池，不要用 Geometry Pipeline
 
@@ -451,7 +498,15 @@ out = [o.Geometry.Duplicate() for o in (objs or [])]
 
 带 `gh_sync/root` 属性的组（GH 推过去的）导出时被跳过（`gh_generated?` 沿 parent 上溯）。
 选中 `GH_concept_model` 推送会得到 "no geometry"，不会把 GH 输出再喂回去。
-`MAX_FACES = 40_000` 保护，超出时 payload 带 `stats.truncated = true`。
+`MAX_FACES = 1_000_000` 保护，超出时 payload 带 `stats.truncated = true`（`stats.faces` 是三角化后的三角面数，会比源面数大）。
+
+### 材质一起进 Rhino（Rendered 不再白模）
+
+- part 里除 `color`（RGB，给 Shaded 的 ObjectColor）外还带：`material`（SU 材质显示名）、`alpha`（0–255，`material.alpha*255`）、`texture`（贴图路径，可为 null）。
+- SU 端把材质贴图导出到 `~/gh_sync_textures/<材质名>_<源文件名>_<宽>x<高>.<ext>`，每个材质只写一次（`tex.write(path, true)`）；内嵌在 .skm/.skp 里的贴图也能拿到。
+- Rhino 端 `_material_index` 按 `(名字, R,G,B, alpha, 贴图路径)` 查找并复用 `Rhino.DocObjects.Material`（跨推送复用，材质表不会越推越多）：`DiffuseColor` + `Transparency = 1 - alpha/255` + `SetBitmapTexture`，然后 `attrs.MaterialIndex` + `MaterialSource = MaterialFromObject`。
+- 旧版扁平的 payload 没有这些字段时，也会按 `color` 自动建一个 `SU_RRGGBB` 材质，不再是白模。
+- 贴图注意：推过去的网格没有 UV，Rhino 渲染贴图可能按默认映射显示；材质名、颜色、透明度是准的。
 
 ---
 
@@ -491,6 +546,37 @@ verdict: current calibration lands OUTSIDE the model
 - `overlaps the model` → 偏移可用
 - `lands OUTSIDE` + `raw coordinates already fit` → 旧偏移过期，`ns['reset_align']()` 清零即可
 - `lands OUTSIDE` + `raw coordinates do not fit either` → 两边坐标系真的不同，走下面的方式 A/B/C
+
+### 轴网对位（前置：先发轴网，再发模型）
+
+两侧有同一套轴网时，轴线交点就是现成的同名控制点对，比包围盒可靠得多，还能解出旋转与缩放。
+
+**流程**：
+1. SU：轴网线放在名字含 `轴网 / 轴线 / 軸線 / AXIS / GRID` 的 tag 或组/组件里（或直接选中），点工具栏「轴网对位」
+   （菜单 **GH Sync → Export Grid for Alignment**）。`grid_push.rb` 只读边线（嵌套组/组件按世界变换 ×25.4 → mm），
+   写 `~/gh_sync_grid.json`（`kind: "grid"`、`segments`、`source`），不改模型坐标。
+2. Rhino：`su_to_gh.py` 监听发现新轴网文件 → `align_from_grid()`：
+   - 本地轴网候选 = 选中的直线，否则**每个**图层名含 `轴网 / 轴线 / AXIS / GRID / gridline` 的图层各算一个候选
+     （排除 `SU_Selection`、`SU_Grid`；`A-ANNO-AXIS`、`old grid` 都会被试，各自独立求解，不合并成一个乱网格）；
+   - SU 导出按 z 标高拆成多个轴网平面分别求解（一个模型常同时带 -45 m 与 +5 m 两套轴网）；短于该方向最长轴 20% 的
+     碎线（轴号圆圈、字、边框）丢弃；
+   - 各自按最长方向簇求轴网主轴（斜着画的轴网也行），投影到轴网系、合并 2 mm 内重合轴线，得竖/横轴位置；
+   - 两个方向各自对位置做「平移搜索」做**部分重叠匹配**（`_grid_match_1d`）：不要求轴数相等，公共轴对上即可，
+     允许一侧多几根轴/另一侧只画一部分/混入重复轴线；0°/90°/180°/270° 四种转角都试
+     （`_GRID_VARIANTS`，标签 0°/+90°/-90°/180°；frame 只定到 mod π，最终 rot 由拟合给出）；
+   - 闭式最小二乘 2D 相似变换（平移 + 绕 Z 旋转 + 缩放；`|scale-1|≤2%` 按刚体重拟合），折算回世界坐标；`dz` 取匹配轴网平面的 z 差；
+   - 多个候选（转角/周期错位/标高/图层）按 (覆盖 Rhino 模型 `_model_bbox` 比例, 覆盖本地轴网比例, 匹配交点数, -rms) 打分选最优；
+   - 残差 RMS ≤ `GRID_RMS_TOL`(5 mm) 才写入 `~/gh_sync_align.json`（`method: "grid"`、`grid_rms`、`grid_max`、`grid_points`、
+     `grid_variant`）；全部候选失败则报出最多配上的根数、不覆盖旧校准；结果同时写 `~/gh_sync_grid_result.json` 供 SU「校准」显示；
+   - 成功后只画匹配标高上的长轴线（≥5 m、轴网方向）到 Rhino 图层 `SU_Grid`；失败时按原始坐标画；成功后 `reimport()` 重放最近选区。
+3. 手动重跑：Rhino `SuLinkGrid`（`grid_align(use_selection=True)`）；看状态：`SuLinkAlign` / `print(ns['grid_status']())`。
+
+**踩过的坑**：实际项目的 SU 轴网常整体斜着画（如主轴 112.5°）且离原点几十公里——所以不能假设轴网平行于世界 X/Y，
+必须先定轴网自身主轴；`grid_push.rb` 按关键词收边时会连组内杂线一起收（莆田项目实测 4263 条线段，其中 2757 条是
+轴号圆圈/斜线碎线，且同时含 z=-45 m 与 z=+5 m 两套轴网）——所以必须按 z 拆平面、丢短轴、用子集匹配，不能要求轴数一致。
+莆田实测（Rhino `construction model.3dm`）：正确解为匹配 `A-ANNO-AXIS` 的 8×33 根公共轴（264 交点，rms 0.002 mm，
+rot -22.522°，dz=5500），SU 轴网映射后 bbox x -134..337.5 m / y 142..465 m 正好罩住建筑（模型 bbox x -236..365 / y 0..458）；
+遗留图层 `old grid`（15×42 根，9 m 等距）匹配失败被排除。
 
 ### 方式 A：锚到 Rhino 里选中的物体（精确）
 
@@ -602,7 +688,7 @@ Rhino 忠实还原，不用修。
 | 面破碎但源正常 | n-gon 扇形三角化，凹多边形会翻折 | `triangulate()` 耳切：Newell 法线投影 2D → 统一 CCW → ear clipping |
 | 图层一直是空的 | SU 侧没推 / payload 没变 | 看 `SelectionPush.status`；mtime 没变就不会导入 |
 | 只选了线却提示 `no geometry in selection` | 线的父级是「整组都是隐藏线」的组，递归时按不可见跳过 | 直接选中这些边（直选的一定导出），或 `entity.hidden = false` |
-| 大模型卡顿 | 选区面数太多 | 缩小选区；上限 4 万面 |
+| 大模型卡顿 | 选区面数太多 | 缩小选区；默认上限 100 万面 / 20 万线 |
 | 组内物体位置错 | 变换没累乘 | `collect` 里 `inner = tr * entity.transformation` |
 | 中文名在 Rhino 里变空 | json 给的是 UTF-8 字节串，赋给 .NET `Name` 静默变 None | `_text()` 里无条件 `value.decode('utf-8')` |
 | 某个大组整个没进 Rhino | mesh 有退化面，`IsValid=False`，`AddMesh` 拒收 | `CombineIdentical` + `CullDegenerateFaces` |
@@ -654,8 +740,10 @@ Rhino 忠实还原，不用修。
 - 面朝向沿用 Rhino 网格绕向，SU 不额外统一（背面着色属正常现象）。
 - 曲线/边：支持，但**只导出折线**（`PolylineCurve`），圆弧/贝塞尔在 SU 里就已离散成边，没有还原成真圆/真弧。
 - 组内的隐藏线不导出（看不见的东西不推），直接选中的隐藏边例外。
-- SU 没有 selection-changed 事件，靠轮询（0.35s）；连续拖拽会重复推。
-- 坐标校准只有平移算法，`rot` 字段留着但没提供两点法求解。
+- SU → Rhino **默认手动推送**（点「推送选区」），启动时不开启选区监听；可选「监听 开」靠 0.35s 轮询自动跟随，连续拖拽会重复推，默认关。
+- 坐标校准：轴网对位可解平移 + 绕 Z 旋转 + 缩放（闭式最小二乘，无 SVD）；单点/包围盒方式仍只解平移。
+  轴网对位允许两侧轴数不等/部分重叠（平移匹配公共轴），SU 多标高自动按 z 拆平面，短碎线自动丢弃；
+  两组轴线须互相垂直；斜轴网可解，Z 取匹配轴网平面的 z 差；Rhino 多个轴网关键词图层逐个试、按覆盖模型/本地轴网打分选优。
 - 校准只有**一份** `~/gh_sync_align.json`（不是每项目一份）。换项目靠 `doctor()` 和 `source` 字段提示，
   不会自动切换；一个项目校完换另一个项目，记得先 `reset_align()` 或重跑 `align_su.py`。
 - `gh_su_live` 仍是「每次 exec 注册」，没有固化进 GhPython 电池的 .gh 里。
@@ -677,6 +765,8 @@ Rhino 忠实还原，不用修。
 | `scripts/rhino_to_su.py` | Rhino → SU：推选中的 Rhino 文档物体（一次性 / live）|
 | `rhino_plugin/` | Rhino 插件 `GhSuLink.rhp` 源码 + `install.bat` / `uninstall.bat` |
 | `~/gh_sync_selection.json` | SU → Rhino 的唯一交接面 |
+| `~/gh_sync_grid.json` | 轴网对位：SU 导出的轴网线段 |
+| `~/gh_sync_grid_result.json` | 轴网对位：Rhino 写回的结果（RMS/变换/成败），SU 侧读取 |
 | `~/gh_sync_align.json` | 坐标校准（每个项目一份，全局生效）|
 | `~/gh_sync_payload.json` | GH / Rhino → SU 的交接面 |
 
@@ -688,6 +778,9 @@ Rhino 忠实还原，不用修。
 <Plugins>/gh_sync_su/main.rb            菜单入口
 <Plugins>/gh_sync_su/server.rb          GH → SU 导入器
 <Plugins>/gh_sync_su/selection_push.rb  SU → Rhino 导出器
+<Plugins>/gh_sync_su/toolbar.rb         GhSuLink 工具栏（9 个图标按钮）
+<Plugins>/gh_sync_su/grid_push.rb       轴网导出（轴网对位前置）
+<Plugins>/gh_sync_su/icons/*.svg        工具栏图标（status / align / grid / ... 共 9 个）
 ```
 
 SketchUp 插件根目录：`%APPDATA%\SketchUp\SketchUp 2026\SketchUp\Plugins\`（macOS 在 `~/Library/Application Support/`）。
